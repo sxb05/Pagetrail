@@ -35,5 +35,12 @@ class Settings(BaseSettings):
     SUPABASE_SECRET_KEY: str | None = None
     SUPABASE_JWKS_URL: str | None = None
 
+    GITHUB_APP_ID: str | None = None
+    GITHUB_APP_SLUG: str | None = None
+    GITHUB_APP_PRIVATE_KEY: str | None = None
+    GITHUB_APP_CLIENT_ID: str | None = None
+    GITHUB_APP_CALLBACK_URL: str | None = None
+    GITHUB_API_BASE_URL: str = "https://api.github.com"
+
 
 settings = Settings()

@@ -5,9 +5,13 @@ import {
   CheckCircle2,
   CircleAlert,
   FolderKanban,
+  GitBranch,
+  Link2,
   ListChecks,
   Plus,
   Search,
+  Trash2,
+  Unlink,
   Users,
 } from "lucide-react";
 
@@ -53,7 +57,12 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
   const [tasks, setTasks] = useState<Task[]>([]);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [metrics, setMetrics] = useState({ active_projects: 0, total_tasks: 0, completed_tasks: 0, overdue_tasks: 0, blocked_tasks: 0 });
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.has("state") && (params.has("installation_id") || params.has("setup_action"))
+      ? "integrations"
+      : "overview";
+  });
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -221,7 +230,7 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
               <button className="operations-primary" onClick={() => setShowCreateTask(true)}><Plus size={16} /> New task</button>
             </header>
             <nav className="project-tabs" aria-label="Project sections">
-              {["overview", "tasks", "milestones", "members", "knowledge"].map((tab) => (
+              {["overview", "tasks", "milestones", "members", "knowledge", "integrations"].map((tab) => (
                 <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
                   {tab[0].toUpperCase() + tab.slice(1)}
                 </button>
@@ -277,6 +286,13 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
             )}
             {activeTab === "members" && <Members projectId={project.id} authenticatedFetch={authenticatedFetch} />}
             {activeTab === "knowledge" && <Knowledge projectId={project.id} authenticatedFetch={authenticatedFetch} />}
+            {activeTab === "integrations" && (
+              <Integrations
+                project={project}
+                authenticatedFetch={authenticatedFetch}
+                onSelectTab={() => setActiveTab("integrations")}
+              />
+            )}
           </div>
         ) : null}
         {showCreateTask && (
@@ -385,5 +401,397 @@ function Knowledge({ projectId, authenticatedFetch }: { projectId: number; authe
         </div>
       )}
     </section>
+  );
+}
+
+
+type GitHubConnection = {
+  id: number;
+  organization_id: number;
+  provider: string;
+  external_account_id: string;
+  external_account_type?: string | null;
+  display_name?: string | null;
+  connection_status: string;
+};
+
+type GitHubRepositoryItem = {
+  github_repository_id: number;
+  repository_full_name: string;
+  owner: string;
+  name: string;
+  default_branch?: string | null;
+  private: boolean;
+};
+
+type ConnectedRepository = {
+  id: number;
+  integration_connection_id: number;
+  project_id: number;
+  github_repository_id: number;
+  repository_full_name: string;
+  owner: string;
+  name: string;
+  default_branch?: string | null;
+  is_active: boolean;
+};
+
+function Integrations({
+  project,
+  authenticatedFetch,
+  onSelectTab,
+}: {
+  project: Project;
+  authenticatedFetch: Props["authenticatedFetch"];
+  onSelectTab: () => void;
+}) {
+  const [connections, setConnections] = useState<GitHubConnection[]>([]);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<number | null>(null);
+  const [availableRepos, setAvailableRepos] = useState<GitHubRepositoryItem[]>([]);
+  const [connectedRepos, setConnectedRepos] = useState<ConnectedRepository[]>([]);
+  const [repoSearch, setRepoSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadingRepos, setLoadingRepos] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const loadIntegrations = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [connRes, linkedRes] = await Promise.all([
+        authenticatedFetch(`/api/organizations/${project.organization_id}/integrations/github`),
+        authenticatedFetch(`/api/projects/${project.id}/integrations/github/repositories`),
+      ]);
+      if (!connRes.ok || !linkedRes.ok) {
+        throw new Error("Unable to load GitHub integrations.");
+      }
+      const connData = (await connRes.json()) as GitHubConnection[];
+      const linkedData = (await linkedRes.json()) as ConnectedRepository[];
+      setConnections(connData);
+      setConnectedRepos(linkedData);
+      setSelectedConnectionId((current) => {
+        if (current && connData.some((item) => item.id === current)) return current;
+        return connData[0]?.id ?? null;
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load GitHub integrations.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const state = params.get("state");
+    const setupAction = params.get("setup_action");
+    const rawInstallationId = params.get("installation_id");
+
+    const run = async () => {
+      if (state && (rawInstallationId || setupAction)) {
+        onSelectTab();
+        setBusyAction("callback");
+        setError("");
+        try {
+          const response = await authenticatedFetch("/api/integrations/github/callback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              state,
+              installation_id: rawInstallationId ? Number(rawInstallationId) : null,
+              setup_action: setupAction,
+            }),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(data.detail || "Unable to complete GitHub installation.");
+          }
+          setStatusMessage(data.detail || "GitHub App status updated.");
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "GitHub installation failed.");
+        } finally {
+          setBusyAction(null);
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      }
+      await loadIntegrations();
+    };
+
+    void run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, project.organization_id]);
+
+  useEffect(() => {
+    if (!selectedConnectionId) {
+      setAvailableRepos([]);
+      return;
+    }
+    const fetchRepos = async () => {
+      setLoadingRepos(true);
+      setError("");
+      try {
+        const response = await authenticatedFetch(`/api/integrations/${selectedConnectionId}/repositories`);
+        const data = await response.json().catch(() => []);
+        if (!response.ok) {
+          throw new Error((data as { detail?: string }).detail || "Unable to load repositories.");
+        }
+        setAvailableRepos(data as GitHubRepositoryItem[]);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Unable to load repositories.");
+        setAvailableRepos([]);
+      } finally {
+        setLoadingRepos(false);
+      }
+    };
+    void fetchRepos();
+  }, [selectedConnectionId, authenticatedFetch]);
+
+  const handleConnectGitHub = async () => {
+    setBusyAction("install");
+    setError("");
+    setStatusMessage("");
+    try {
+      const response = await authenticatedFetch("/api/integrations/github/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organization_id: project.organization_id,
+          project_id: project.id,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "Unable to start GitHub installation.");
+      }
+      window.location.assign(data.install_url);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to start GitHub installation.");
+      setBusyAction(null);
+    }
+  };
+
+  const handleDisconnectGitHub = async (connectionId: number) => {
+    setBusyAction(`disconnect-${connectionId}`);
+    setError("");
+    setStatusMessage("");
+    try {
+      const response = await authenticatedFetch(`/api/integrations/${connectionId}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Unable to disconnect GitHub.");
+      }
+      setStatusMessage("GitHub integration disconnected.");
+      await loadIntegrations();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to disconnect GitHub.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAssociateRepo = async (repo: GitHubRepositoryItem) => {
+    if (!selectedConnectionId) return;
+    setBusyAction(`link-${repo.github_repository_id}`);
+    setError("");
+    setStatusMessage("");
+    try {
+      const response = await authenticatedFetch(`/api/projects/${project.id}/integrations/github/repositories`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          integration_connection_id: selectedConnectionId,
+          github_repository_id: repo.github_repository_id,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "Unable to connect repository.");
+      }
+      setConnectedRepos((current) => [data as ConnectedRepository, ...current]);
+      setStatusMessage(`Connected ${repo.repository_full_name} to ${project.name}.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to connect repository.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemoveRepo = async (repoAssociation: ConnectedRepository) => {
+    setBusyAction(`unlink-${repoAssociation.id}`);
+    setError("");
+    setStatusMessage("");
+    try {
+      const response = await authenticatedFetch(
+        `/api/projects/${project.id}/integrations/github/repositories/${repoAssociation.id}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Unable to remove repository.");
+      }
+      setConnectedRepos((current) => current.filter((item) => item.id !== repoAssociation.id));
+      setStatusMessage(`Removed ${repoAssociation.repository_full_name} from ${project.name}.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to remove repository.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const connectedRepoIds = new Set(connectedRepos.map((item) => item.github_repository_id));
+  const filteredAvailableRepos = availableRepos.filter((repo) =>
+    repo.repository_full_name.toLowerCase().includes(repoSearch.toLowerCase()),
+  );
+  const activeConnection = connections.find((item) => item.id === selectedConnectionId) || null;
+
+  return (
+    <div className="integrations-stack">
+      <section className="operations-panel">
+        <div className="operations-panel-header">
+          <div>
+            <h2>GitHub Integration</h2>
+            <p className="integrations-subtitle">
+              Connect a GitHub account or organization and link repositories to this project.
+            </p>
+          </div>
+          <button
+            className="operations-primary integrations-connect-btn"
+            onClick={() => void handleConnectGitHub()}
+            disabled={busyAction === "install" || busyAction === "callback"}
+          >
+            <Link2 size={15} />
+            {busyAction === "install" ? "Redirecting…" : connections.length ? "Add / Configure GitHub" : "Connect GitHub"}
+          </button>
+        </div>
+
+        {statusMessage && <div className="integrations-banner integrations-banner--success">{statusMessage}</div>}
+        {error && <div className="operations-error integrations-banner">{error}</div>}
+
+        {loading ? (
+          <p className="operations-empty">Loading GitHub connections…</p>
+        ) : connections.length === 0 ? (
+          <p className="operations-empty">No GitHub installation connected to this organization yet.</p>
+        ) : (
+          <div className="integrations-connections">
+            {connections.map((conn) => (
+              <div
+                key={conn.id}
+                className={`integrations-connection-card ${conn.id === selectedConnectionId ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className="integrations-connection-select"
+                  onClick={() => setSelectedConnectionId(conn.id)}
+                >
+                  <div>
+                    <strong>{conn.display_name || `Installation ${conn.external_account_id}`}</strong>
+                    <small>
+                      {conn.external_account_type || "GitHub"} · Status: {conn.connection_status}
+                    </small>
+                  </div>
+                  <span className="status status-done">{conn.connection_status}</span>
+                </button>
+                <button
+                  type="button"
+                  className="integrations-danger-btn"
+                  onClick={() => void handleDisconnectGitHub(conn.id)}
+                  disabled={busyAction === `disconnect-${conn.id}`}
+                  title="Disconnect GitHub"
+                >
+                  <Unlink size={14} /> Disconnect
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="operations-panel">
+        <h2>Connected Repositories ({connectedRepos.length})</h2>
+        {connectedRepos.length === 0 ? (
+          <p className="operations-empty">No repositories linked to this project yet.</p>
+        ) : (
+          <div className="integrations-repo-list">
+            {connectedRepos.map((repo) => (
+              <div className="task-row integrations-repo-row" key={repo.id}>
+                <div className="integrations-repo-meta">
+                  <GitBranch size={15} />
+                  <div>
+                    <strong>{repo.repository_full_name}</strong>
+                    {repo.default_branch && <small>Default branch: {repo.default_branch}</small>}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="integrations-danger-btn"
+                  onClick={() => void handleRemoveRepo(repo)}
+                  disabled={busyAction === `unlink-${repo.id}`}
+                >
+                  <Trash2 size={14} /> Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {activeConnection && (
+        <section className="operations-panel">
+          <div className="operations-panel-header">
+            <h2>Available Repositories ({activeConnection.display_name})</h2>
+          </div>
+          <div className="projects-toolbar integrations-search">
+            <label>
+              <Search size={15} />
+              <input
+                value={repoSearch}
+                onChange={(event) => setRepoSearch(event.target.value)}
+                placeholder="Search repositories"
+              />
+            </label>
+          </div>
+          {loadingRepos ? (
+            <p className="operations-empty">Loading repositories from GitHub…</p>
+          ) : filteredAvailableRepos.length === 0 ? (
+            <p className="operations-empty">No matching repositories found for this installation.</p>
+          ) : (
+            <div className="integrations-repo-list">
+              {filteredAvailableRepos.map((repo) => {
+                const alreadyConnected = connectedRepoIds.has(repo.github_repository_id);
+                return (
+                  <div className="task-row integrations-repo-row" key={repo.github_repository_id}>
+                    <div className="integrations-repo-meta">
+                      <GitBranch size={15} />
+                      <div>
+                        <strong>{repo.repository_full_name}</strong>
+                        <small>
+                          {repo.private ? "Private" : "Public"}
+                          {repo.default_branch ? ` · ${repo.default_branch}` : ""}
+                        </small>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="integrations-link-btn"
+                      disabled={alreadyConnected || busyAction === `link-${repo.github_repository_id}`}
+                      onClick={() => void handleAssociateRepo(repo)}
+                    >
+                      {alreadyConnected
+                        ? "Connected"
+                        : busyAction === `link-${repo.github_repository_id}`
+                          ? "Connecting…"
+                          : "Connect to project"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
   );
 }

@@ -47,6 +47,7 @@ uvicorn[standard]
 python-multipart
 pydantic==2.13.5
 pydantic-settings
+PyJWT[crypto]
 
 # Test dependencies
 pytest

@@ -18,6 +18,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 from app.api.routes.auth import get_jwt_secret, router as auth_router  # noqa: E402
 from app.api.routes.chat import router as chat_router  # noqa: E402
 from app.api.routes.health import router as health_router  # noqa: E402
+from app.api.routes.integrations import router as integrations_router  # noqa: E402
 from app.api.routes.projects import router as projects_router  # noqa: E402
 from app.core.paths import (  # noqa: E402
     BRAND_ICON,
@@ -52,6 +53,7 @@ app.include_router(auth_router)
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(projects_router)
+app.include_router(integrations_router)
 
 app.add_middleware(
     CORSMiddleware,

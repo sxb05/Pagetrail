@@ -29,6 +29,8 @@ def test_all_sqlalchemy_application_tables_are_registered():
         "agent_artifacts",
         "agent_schedules",
         "integration_connections",
+        "integration_repositories",
+        "integration_install_states",
         "audit_logs",
     }
     assert expected.issubset(set(Base.metadata.tables))
@@ -45,6 +47,6 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     script = ScriptDirectory.from_config(config)
 
     heads = script.get_heads()
-    assert heads == ["003_personal_organizations"]
+    assert heads == ["004_github_integration"]
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints

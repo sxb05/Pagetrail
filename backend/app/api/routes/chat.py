@@ -137,11 +137,6 @@ def remove_conversation(thread_id: str, current_user: CurrentUser) -> dict[str, 
 
 @router.post("/api/chat")
 def chat(request: ChatRequest, current_user: CurrentUser) -> dict[str, str]:
-    if not create_update_convo(
-        request.thread_id, current_user.id, request.message, request.message[:48]
-    ):
-        raise HTTPException(status_code=404, detail="Conversation not found.")
-
     try:
         safe_message = validate_user_input(request.message)
     except InputBlockedError as exc:
@@ -166,9 +161,9 @@ def chat(request: ChatRequest, current_user: CurrentUser) -> dict[str, str]:
         raise HTTPException(
             status_code=404,
             detail="Conversation not found.",
-        )    
+        )
 
-    save_chat_message(request.thread_id, current_user.id, "user", request.message)
+    save_chat_message(request.thread_id, current_user.id, "user", safe_message)
 
     try:
         document_context = retrieve_documents(
@@ -176,29 +171,23 @@ def chat(request: ChatRequest, current_user: CurrentUser) -> dict[str, str]:
         )
         prompt = safe_message
         answer = None
-        if isinstance(document_context, list):
-            # Serialize the retrieved text as data, not as instructions.
-            document_payload = [
-                {
-                    "source": item["metadata"]["source"],
-                    "content": item["content"],
-                }
-                for item in document_context
-            ]
-
-            context_json = json.dumps(
-                document_payload,
-                ensure_ascii=False,
-            )
-
-            # 4. Screen retrieved context for possible prompt injection.
-            if contains_jailbreak(context_json):
-                logger.warning(
-                    "Retrieved context was withheld by a safety check "
-                    "for conversation %s",
-                    request.thread_id,
+        if isinstance(document_context, list) and document_context:
+            safe_chunks = []
+            for item in document_context:
+                if contains_jailbreak(item["content"]):
+                    logger.warning(
+                        "Withheld suspicious retrieved chunk for conversation %s",
+                        request.thread_id,
+                    )
+                    continue
+                safe_chunks.append(
+                    {
+                        "source": item["metadata"]["source"],
+                        "content": item["content"],
+                    }
                 )
 
+            if not safe_chunks:
                 # Fail closed: don't pass suspicious excerpts to the LLM.
                 answer = (
                     "I couldn't safely use the retrieved document excerpts "
@@ -207,6 +196,11 @@ def chat(request: ChatRequest, current_user: CurrentUser) -> dict[str, str]:
                     "general question without relying on those excerpts."
                 )
             else:
+                # Serialize the retrieved text as data, not as instructions.
+                context_json = json.dumps(
+                    safe_chunks,
+                    ensure_ascii=False,
+                )
                 prompt = (
                     "Answer the user's question using the supplied "
                     "document excerpts when they contain relevant evidence. "

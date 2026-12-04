@@ -1,6 +1,7 @@
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -622,6 +623,7 @@ class IntegrationConnection(Base):
     connected_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     provider = Column(_enum_column(IntegrationProvider, "integration_provider"), nullable=False)
     external_account_id = Column(String(255), nullable=False)
+    external_account_type = Column(String(50), nullable=True)
     display_name = Column(String(255), nullable=True)
     granted_scopes = Column(_json_type(), nullable=False)
     connection_status = Column(String(50), nullable=False, default="active", index=True)
@@ -631,6 +633,65 @@ class IntegrationConnection(Base):
 
     organization = relationship("Organization")
     connector = relationship("User", foreign_keys=[connected_by])
+    repositories = relationship(
+        "IntegrationRepository",
+        back_populates="integration_connection",
+        cascade="all, delete-orphan",
+    )
+
+
+class IntegrationRepository(Base):
+    __tablename__ = "integration_repositories"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "github_repository_id",
+            name="uq_integration_repositories_project_github_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    integration_connection_id = Column(
+        Integer,
+        ForeignKey("integration_connections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id = Column(
+        Integer,
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    github_repository_id = Column(BigInteger, nullable=False, index=True)
+    repository_full_name = Column(String(255), nullable=False)
+    owner = Column(String(255), nullable=False)
+    name = Column(String(255), nullable=False)
+    default_branch = Column(String(255), nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    integration_connection = relationship("IntegrationConnection", back_populates="repositories")
+    project = relationship("Project")
+
+
+class IntegrationInstallState(Base):
+    __tablename__ = "integration_install_states"
+
+    id = Column(Integer, primary_key=True, index=True)
+    state_token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider = Column(_enum_column(IntegrationProvider, "integration_install_provider"), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    organization = relationship("Organization")
+    project = relationship("Project")
+    user = relationship("User")
 
 
 class AuditLog(Base):
