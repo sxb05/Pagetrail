@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     GITHUB_APP_CLIENT_ID: str | None = None
     GITHUB_APP_CALLBACK_URL: str | None = None
     GITHUB_API_BASE_URL: str = "https://api.github.com"
+    GITHUB_SYNC_MAX_ISSUES: int = 1000
+    GITHUB_SYNC_MAX_PRS: int = 1000
+    GITHUB_SYNC_MAX_COMMITS: int = 100
+    GITHUB_SYNC_TIMEOUT_SECONDS: float = 15.0
+    GITHUB_SYNC_MAX_RETRIES: int = 3
 
 
 settings = Settings()

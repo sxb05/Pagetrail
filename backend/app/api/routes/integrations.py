@@ -4,17 +4,35 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.routes.auth import CurrentUser, get_db
-from app.db.models import IntegrationConnection, IntegrationProvider, IntegrationRepository
+from app.db.models import (
+    GitHubCommit,
+    GitHubIssue,
+    GitHubPullRequest,
+    GitHubPullRequestReview,
+    GitHubRepositorySyncState,
+    GitHubSyncRun,
+    IntegrationConnection,
+    IntegrationProvider,
+    IntegrationRepository,
+)
 from app.schemas.integrations import (
     GitHubCallbackRequest,
     GitHubCallbackResponse,
+    GitHubCommitResponse,
     GitHubConnectionResponse,
     GitHubInstallStartRequest,
     GitHubInstallStartResponse,
+    GitHubIssueResponse,
+    GitHubPullRequestResponse,
+    GitHubPullRequestReviewResponse,
     GitHubRepositoryItem,
+    GitHubSyncStatusResponse,
+    GitHubSyncTriggerResponse,
     IntegrationRepositoryLinkRequest,
     IntegrationRepositoryResponse,
+    IntegrationRepositoryWithSyncResponse,
 )
+from app.services.github_sync import synchronize_repository
 from app.services.github_integration import (
     GitHubAPIError,
     GitHubConfigurationError,
@@ -190,9 +208,37 @@ def associate_project_repository(
     return repo_record
 
 
+def _get_authorized_project_repo(
+    db: Session,
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    *,
+    require_manager: bool = False,
+):
+    project = get_project(db, project_id, current_user)
+    if require_manager:
+        require_project_manager(db, project_id, current_user)
+    else:
+        require_project_member(db, project_id, current_user)
+
+    repo_record = db.get(IntegrationRepository, repository_id)
+    if repo_record is None or repo_record.project_id != project_id or not repo_record.is_active:
+        raise HTTPException(status_code=404, detail="Repository association not found.")
+
+    connection = db.get(IntegrationConnection, repo_record.integration_connection_id)
+    if (
+        connection is None
+        or connection.provider != IntegrationProvider.GITHUB.value
+        or connection.organization_id != project.organization_id
+    ):
+        raise HTTPException(status_code=404, detail="GitHub integration not found.")
+    return project, repo_record
+
+
 @router.get(
     "/api/projects/{project_id}/integrations/github/repositories",
-    response_model=list[IntegrationRepositoryResponse],
+    response_model=list[IntegrationRepositoryWithSyncResponse],
 )
 def list_project_repositories(
     project_id: int,
@@ -201,10 +247,265 @@ def list_project_repositories(
 ):
     get_project(db, project_id, current_user)
     require_project_member(db, project_id, current_user)
-    return (
+    repos = (
         db.query(IntegrationRepository)
         .filter_by(project_id=project_id, is_active=True)
         .order_by(IntegrationRepository.id.desc())
+        .all()
+    )
+    if not repos:
+        return []
+
+    conn_ids = {repo.integration_connection_id for repo in repos}
+    gh_ids = {repo.github_repository_id for repo in repos}
+    states = (
+        db.query(GitHubRepositorySyncState)
+        .filter(
+            GitHubRepositorySyncState.integration_connection_id.in_(conn_ids),
+            GitHubRepositorySyncState.github_repository_id.in_(gh_ids),
+        )
+        .all()
+    )
+    state_by_key = {
+        (s.integration_connection_id, s.github_repository_id): s for s in states
+    }
+
+    results: list[IntegrationRepositoryWithSyncResponse] = []
+    for repo in repos:
+        sync_state = state_by_key.get((repo.integration_connection_id, repo.github_repository_id))
+        item = IntegrationRepositoryWithSyncResponse.model_validate(repo)
+        if sync_state is not None:
+            item.sync_status = sync_state.sync_status
+            item.last_successful_sync_at = sync_state.last_successful_sync_at
+            item.last_attempted_sync_at = sync_state.last_attempted_sync_at
+            item.last_error_summary = sync_state.last_error_summary
+            item.issue_count = sync_state.issue_count
+            item.pull_request_count = sync_state.pull_request_count
+            item.commit_count = sync_state.commit_count
+            item.review_count = sync_state.review_count
+        results.append(item)
+    return results
+
+
+@router.post(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/sync",
+    response_model=GitHubSyncTriggerResponse,
+)
+def sync_project_repository(
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    project, repo_record = _get_authorized_project_repo(
+        db, project_id, repository_id, current_user, require_manager=True
+    )
+    run, sync_state = synchronize_repository(
+        db, project=project, repo=repo_record, user=current_user
+    )
+    return GitHubSyncTriggerResponse(
+        repository_id=repo_record.id,
+        repository_full_name=repo_record.repository_full_name,
+        run=run,
+        sync_state=sync_state,
+    )
+
+
+@router.get(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/sync-status",
+    response_model=GitHubSyncStatusResponse,
+)
+def get_project_repository_sync_status(
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=10, ge=1, le=50),
+):
+    _project, repo_record = _get_authorized_project_repo(
+        db, project_id, repository_id, current_user
+    )
+    sync_state = (
+        db.query(GitHubRepositorySyncState)
+        .filter_by(
+            integration_connection_id=repo_record.integration_connection_id,
+            github_repository_id=repo_record.github_repository_id,
+        )
+        .first()
+    )
+    runs = []
+    if sync_state is not None:
+        runs = (
+            db.query(GitHubSyncRun)
+            .filter_by(sync_state_id=sync_state.id)
+            .order_by(GitHubSyncRun.id.desc())
+            .limit(limit)
+            .all()
+        )
+    return GitHubSyncStatusResponse(
+        repository_id=repo_record.id,
+        repository_full_name=repo_record.repository_full_name,
+        sync_state=sync_state,
+        recent_runs=runs,
+    )
+
+
+@router.get(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/issues",
+    response_model=list[GitHubIssueResponse],
+)
+def list_synced_repository_issues(
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    state: str | None = Query(default=None, max_length=32),
+    q: str | None = Query(default=None, max_length=255),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    _project, repo_record = _get_authorized_project_repo(
+        db, project_id, repository_id, current_user
+    )
+    sync_state = (
+        db.query(GitHubRepositorySyncState)
+        .filter_by(
+            integration_connection_id=repo_record.integration_connection_id,
+            github_repository_id=repo_record.github_repository_id,
+        )
+        .first()
+    )
+    if sync_state is None:
+        return []
+    query = db.query(GitHubIssue).filter_by(sync_state_id=sync_state.id, is_deleted=False)
+    if state:
+        query = query.filter(GitHubIssue.state == state)
+    if q:
+        query = query.filter(GitHubIssue.title.ilike(f"%{q.strip()}%"))
+    return (
+        query.order_by(GitHubIssue.github_updated_at.desc(), GitHubIssue.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+
+@router.get(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/pull-requests",
+    response_model=list[GitHubPullRequestResponse],
+)
+def list_synced_repository_pull_requests(
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    state: str | None = Query(default=None, max_length=32),
+    q: str | None = Query(default=None, max_length=255),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    _project, repo_record = _get_authorized_project_repo(
+        db, project_id, repository_id, current_user
+    )
+    sync_state = (
+        db.query(GitHubRepositorySyncState)
+        .filter_by(
+            integration_connection_id=repo_record.integration_connection_id,
+            github_repository_id=repo_record.github_repository_id,
+        )
+        .first()
+    )
+    if sync_state is None:
+        return []
+    query = db.query(GitHubPullRequest).filter_by(sync_state_id=sync_state.id)
+    if state:
+        query = query.filter(GitHubPullRequest.state == state)
+    if q:
+        query = query.filter(GitHubPullRequest.title.ilike(f"%{q.strip()}%"))
+    return (
+        query.order_by(GitHubPullRequest.github_updated_at.desc(), GitHubPullRequest.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+
+@router.get(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/commits",
+    response_model=list[GitHubCommitResponse],
+)
+def list_synced_repository_commits(
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    q: str | None = Query(default=None, max_length=255),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    _project, repo_record = _get_authorized_project_repo(
+        db, project_id, repository_id, current_user
+    )
+    sync_state = (
+        db.query(GitHubRepositorySyncState)
+        .filter_by(
+            integration_connection_id=repo_record.integration_connection_id,
+            github_repository_id=repo_record.github_repository_id,
+        )
+        .first()
+    )
+    if sync_state is None:
+        return []
+    query = db.query(GitHubCommit).filter_by(sync_state_id=sync_state.id)
+    if q:
+        query = query.filter(GitHubCommit.message.ilike(f"%{q.strip()}%"))
+    return (
+        query.order_by(GitHubCommit.committed_at.desc(), GitHubCommit.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+
+@router.get(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/pull-requests/{pull_number}/reviews",
+    response_model=list[GitHubPullRequestReviewResponse],
+)
+def list_synced_pr_reviews(
+    project_id: int,
+    repository_id: int,
+    pull_number: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    _project, repo_record = _get_authorized_project_repo(
+        db, project_id, repository_id, current_user
+    )
+    sync_state = (
+        db.query(GitHubRepositorySyncState)
+        .filter_by(
+            integration_connection_id=repo_record.integration_connection_id,
+            github_repository_id=repo_record.github_repository_id,
+        )
+        .first()
+    )
+    if sync_state is None:
+        return []
+    pr = (
+        db.query(GitHubPullRequest)
+        .filter_by(sync_state_id=sync_state.id, pr_number=pull_number)
+        .first()
+    )
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull request not found.")
+    return (
+        db.query(GitHubPullRequestReview)
+        .filter_by(sync_state_id=sync_state.id, pull_request_id=pr.id)
+        .order_by(GitHubPullRequestReview.submitted_at.desc(), GitHubPullRequestReview.id.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
 

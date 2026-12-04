@@ -3001,3 +3001,44 @@ button {
   background: #3d1d21;
   color: #ffd0d0;
 }
+
+
+.integrations-repo-card {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.integrations-repo-main {
+  flex: 1;
+  min-width: 240px;
+  display: grid;
+  gap: 8px;
+}
+
+.integrations-repo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.integrations-sync-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: #a89fb4;
+}
+
+.integrations-sync-counts strong {
+  color: #f5f3ff;
+}
+
+.integrations-sync-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-error);
+}
+
+.spin-icon {
+  animation: spin 0.9s linear infinite;
+}

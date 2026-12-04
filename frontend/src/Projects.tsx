@@ -9,6 +9,7 @@ import {
   Link2,
   ListChecks,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Unlink,
@@ -433,6 +434,14 @@ type ConnectedRepository = {
   name: string;
   default_branch?: string | null;
   is_active: boolean;
+  sync_status: string;
+  last_successful_sync_at?: string | null;
+  last_attempted_sync_at?: string | null;
+  last_error_summary?: string | null;
+  issue_count: number;
+  pull_request_count: number;
+  commit_count: number;
+  review_count: number;
 };
 
 function Integrations({
@@ -567,6 +576,39 @@ function Integrations({
     }
   };
 
+  const handleSyncRepo = async (repo: ConnectedRepository) => {
+    if (busyAction === `sync-${repo.id}`) return;
+    setBusyAction(`sync-${repo.id}`);
+    setError("");
+    setStatusMessage("");
+    try {
+      const response = await authenticatedFetch(
+        `/api/projects/${project.id}/integrations/github/repositories/${repo.id}/sync`,
+        { method: "POST" },
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || `Failed to synchronize ${repo.repository_full_name}.`);
+      }
+      const run = data.run as { status?: string; imported_count?: number; updated_count?: number; capped?: boolean } | undefined;
+      if (run?.status === "partial" || run?.capped) {
+        setStatusMessage(
+          `Partial sync for ${repo.repository_full_name}: imported ${run?.imported_count ?? 0}, updated ${run?.updated_count ?? 0} (configured cap reached).`,
+        );
+      } else {
+        setStatusMessage(
+          `Synced ${repo.repository_full_name}: ${run?.imported_count ?? 0} imported, ${run?.updated_count ?? 0} updated.`,
+        );
+      }
+      await loadIntegrations();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Repository synchronization failed.");
+      await loadIntegrations();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleAssociateRepo = async (repo: GitHubRepositoryItem) => {
     if (!selectedConnectionId) return;
     setBusyAction(`link-${repo.github_repository_id}`);
@@ -593,7 +635,6 @@ function Integrations({
       setBusyAction(null);
     }
   };
-
   const handleRemoveRepo = async (repoAssociation: ConnectedRepository) => {
     setBusyAction(`unlink-${repoAssociation.id}`);
     setError("");
@@ -687,28 +728,68 @@ function Integrations({
       <section className="operations-panel">
         <h2>Connected Repositories ({connectedRepos.length})</h2>
         {connectedRepos.length === 0 ? (
-          <p className="operations-empty">No repositories linked to this project yet.</p>
+          <p className="operations-empty">No repositories linked to this project yet. Connect a GitHub installation and select a repository below.</p>
         ) : (
           <div className="integrations-repo-list">
-            {connectedRepos.map((repo) => (
-              <div className="task-row integrations-repo-row" key={repo.id}>
-                <div className="integrations-repo-meta">
-                  <GitBranch size={15} />
-                  <div>
-                    <strong>{repo.repository_full_name}</strong>
-                    {repo.default_branch && <small>Default branch: {repo.default_branch}</small>}
+            {connectedRepos.map((repo) => {
+              const isSyncing = busyAction === `sync-${repo.id}` || repo.sync_status === "running";
+              const syncBadgeClass =
+                repo.sync_status === "completed"
+                  ? "status-done"
+                  : repo.sync_status === "failed"
+                    ? "status-blocked"
+                    : repo.sync_status === "partial" || repo.sync_status === "running"
+                      ? "status-in_progress"
+                      : "";
+              return (
+                <div className="task-row integrations-repo-row integrations-repo-card" key={repo.id}>
+                  <div className="integrations-repo-main">
+                    <div className="integrations-repo-meta">
+                      <GitBranch size={15} />
+                      <div>
+                        <strong>{repo.repository_full_name}</strong>
+                        <small>
+                          {repo.default_branch ? `Branch: ${repo.default_branch} · ` : ""}
+                          Last sync:{" "}
+                          {repo.last_successful_sync_at
+                            ? new Date(repo.last_successful_sync_at).toLocaleString()
+                            : "Never"}
+                        </small>
+                      </div>
+                      <span className={`status ${syncBadgeClass}`}>{repo.sync_status || "idle"}</span>
+                    </div>
+                    <div className="integrations-sync-counts">
+                      <span>Issues: <strong>{repo.issue_count ?? 0}</strong></span>
+                      <span>PRs: <strong>{repo.pull_request_count ?? 0}</strong></span>
+                      <span>Commits: <strong>{repo.commit_count ?? 0}</strong></span>
+                      <span>Reviews: <strong>{repo.review_count ?? 0}</strong></span>
+                    </div>
+                    {repo.last_error_summary && (
+                      <p className="integrations-sync-error">{repo.last_error_summary}</p>
+                    )}
+                  </div>
+                  <div className="integrations-repo-actions">
+                    <button
+                      type="button"
+                      className="integrations-link-btn"
+                      onClick={() => void handleSyncRepo(repo)}
+                      disabled={isSyncing || busyAction !== null}
+                    >
+                      <RefreshCw size={14} className={isSyncing ? "spin-icon" : ""} />
+                      {isSyncing ? "Syncing…" : "Sync now"}
+                    </button>
+                    <button
+                      type="button"
+                      className="integrations-danger-btn"
+                      onClick={() => void handleRemoveRepo(repo)}
+                      disabled={busyAction === `unlink-${repo.id}` || isSyncing}
+                    >
+                      <Trash2 size={14} /> Remove
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="integrations-danger-btn"
-                  onClick={() => void handleRemoveRepo(repo)}
-                  disabled={busyAction === `unlink-${repo.id}`}
-                >
-                  <Trash2 size={14} /> Remove
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

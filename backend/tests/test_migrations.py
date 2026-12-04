@@ -31,6 +31,12 @@ def test_all_sqlalchemy_application_tables_are_registered():
         "integration_connections",
         "integration_repositories",
         "integration_install_states",
+        "github_repository_sync_states",
+        "github_sync_runs",
+        "github_issues",
+        "github_pull_requests",
+        "github_commits",
+        "github_pull_request_reviews",
         "audit_logs",
     }
     assert expected.issubset(set(Base.metadata.tables))
@@ -47,7 +53,7 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     script = ScriptDirectory.from_config(config)
 
     heads = script.get_heads()
-    assert heads == ["004_github_integration"]
+    assert heads == ["005_github_repository_sync"]
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints
 
@@ -103,6 +109,39 @@ def test_migration_004_preflight_and_post_verify(tmp_path):
         conn.execute(text("CREATE TABLE integration_repositories (id INTEGER PRIMARY KEY)"))
         conn.execute(text("CREATE TABLE integration_install_states (id INTEGER PRIMARY KEY)"))
         conn.execute(text("UPDATE alembic_version SET version_num = '004_github_integration'"))
+
+        assert run_preflight(conn, schema=None) == "already_applied"
+        run_post_verify(conn, schema=None)
+
+
+def test_migration_005_preflight_and_post_verify():
+    from sqlalchemy import create_engine, text
+    from scripts.verify_migration_005 import run_post_verify, run_preflight
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(64) NOT NULL)"))
+        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('004_github_integration')"))
+
+        for table in (
+            "integration_connections",
+            "integration_repositories",
+            "integration_install_states",
+        ):
+            conn.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
+
+        assert run_preflight(conn, schema=None) == "ready"
+
+        conn.execute(text("UPDATE alembic_version SET version_num = '005_github_repository_sync'"))
+        for table in (
+            "github_repository_sync_states",
+            "github_sync_runs",
+            "github_issues",
+            "github_pull_requests",
+            "github_commits",
+            "github_pull_request_reviews",
+        ):
+            conn.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
 
         assert run_preflight(conn, schema=None) == "already_applied"
         run_post_verify(conn, schema=None)

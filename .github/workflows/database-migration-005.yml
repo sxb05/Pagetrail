@@ -1,0 +1,68 @@
+name: Controlled Migration 005 — GitHub Repository Sync
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pagetrail-production-migrations
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type APPLY-005 to apply migration 005_github_repository_sync'
+        required: true
+        type: string
+
+jobs:
+  migrate-005:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production-migrations
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install migration dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Validate confirmation
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          test "$CONFIRMATION" = "APPLY-005"
+
+      - name: Read-only migration 005 preflight
+        id: preflight
+        env:
+          PYTHONPATH: backend
+          ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
+          EXPECTED_DATABASE_HOST: ${{ vars.EXPECTED_DATABASE_HOST }}
+        run: |
+          python backend/scripts/verify_migration_005.py --mode preflight
+
+      - name: Apply GitHub repository sync migration 005
+        if: steps.preflight.outputs.migration_status == 'ready'
+        env:
+          PYTHONPATH: backend
+          ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
+        run: |
+          alembic -c backend/alembic.ini upgrade 005_github_repository_sync
+
+      - name: Verify migration 005 result
+        env:
+          PYTHONPATH: backend
+          ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
+          EXPECTED_DATABASE_HOST: ${{ vars.EXPECTED_DATABASE_HOST }}
+        run: |
+          alembic -c backend/alembic.ini current
+          python backend/scripts/verify_migration_005.py --mode verify
+          alembic -c backend/alembic.ini check
+

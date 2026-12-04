@@ -712,3 +712,235 @@ class AuditLog(Base):
     organization = relationship("Organization")
     project = relationship("Project")
     actor = relationship("User", foreign_keys=[actor_id])
+
+
+
+class GitHubRepositorySyncState(Base):
+    __tablename__ = "github_repository_sync_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "integration_connection_id",
+            "github_repository_id",
+            name="uq_github_sync_state_conn_repo",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    integration_connection_id = Column(
+        Integer,
+        ForeignKey("integration_connections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    github_repository_id = Column(BigInteger, nullable=False, index=True)
+    repository_full_name = Column(String(255), nullable=False)
+    owner = Column(String(255), nullable=False)
+    name = Column(String(255), nullable=False)
+    default_branch = Column(String(255), nullable=True)
+    last_successful_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_attempted_sync_at = Column(DateTime(timezone=True), nullable=True)
+    issues_cursor = Column(String(64), nullable=True)
+    pulls_cursor = Column(String(64), nullable=True)
+    commits_cursor = Column(String(64), nullable=True)
+    sync_status = Column(String(50), nullable=False, default="idle", index=True)
+    last_error_summary = Column(Text, nullable=True)
+    issue_count = Column(Integer, nullable=False, default=0)
+    pull_request_count = Column(Integer, nullable=False, default=0)
+    commit_count = Column(Integer, nullable=False, default=0)
+    review_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    integration_connection = relationship("IntegrationConnection")
+    runs = relationship("GitHubSyncRun", back_populates="sync_state", cascade="all, delete-orphan")
+    issues = relationship("GitHubIssue", back_populates="sync_state", cascade="all, delete-orphan")
+    pull_requests = relationship("GitHubPullRequest", back_populates="sync_state", cascade="all, delete-orphan")
+    commits = relationship("GitHubCommit", back_populates="sync_state", cascade="all, delete-orphan")
+    reviews = relationship("GitHubPullRequestReview", back_populates="sync_state", cascade="all, delete-orphan")
+
+
+class GitHubSyncRun(Base):
+    __tablename__ = "github_sync_runs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sync_state_id = Column(
+        Integer,
+        ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    integration_repository_id = Column(
+        Integer,
+        ForeignKey("integration_repositories.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    triggered_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    started_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(50), nullable=False, default="pending", index=True)
+    imported_count = Column(Integer, nullable=False, default=0)
+    updated_count = Column(Integer, nullable=False, default=0)
+    issues_synced = Column(Integer, nullable=False, default=0)
+    pull_requests_synced = Column(Integer, nullable=False, default=0)
+    commits_synced = Column(Integer, nullable=False, default=0)
+    reviews_synced = Column(Integer, nullable=False, default=0)
+    is_incremental = Column(Boolean, nullable=False, default=False)
+    capped = Column(Boolean, nullable=False, default=False)
+    error_summary = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    sync_state = relationship("GitHubRepositorySyncState", back_populates="runs")
+    integration_repository = relationship("IntegrationRepository")
+    trigger_user = relationship("User", foreign_keys=[triggered_by])
+
+
+class GitHubIssue(Base):
+    __tablename__ = "github_issues"
+    __table_args__ = (
+        UniqueConstraint(
+            "sync_state_id",
+            "github_issue_id",
+            name="uq_github_issues_repo_issue_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    sync_state_id = Column(
+        Integer,
+        ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    github_issue_id = Column(BigInteger, nullable=False, index=True)
+    issue_number = Column(Integer, nullable=False, index=True)
+    title = Column(String(512), nullable=False)
+    body = Column(Text, nullable=True)
+    state = Column(String(32), nullable=False, index=True)
+    labels = Column(_json_type(), nullable=False, default=list)
+    assignees = Column(_json_type(), nullable=False, default=list)
+    author_login = Column(String(255), nullable=True)
+    github_created_at = Column(DateTime(timezone=True), nullable=True)
+    github_updated_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    github_closed_at = Column(DateTime(timezone=True), nullable=True)
+    html_url = Column(String(1024), nullable=False)
+    is_deleted = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    sync_state = relationship("GitHubRepositorySyncState", back_populates="issues")
+
+
+class GitHubPullRequest(Base):
+    __tablename__ = "github_pull_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "sync_state_id",
+            "github_pr_id",
+            name="uq_github_prs_repo_pr_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    sync_state_id = Column(
+        Integer,
+        ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    github_pr_id = Column(BigInteger, nullable=False, index=True)
+    pr_number = Column(Integer, nullable=False, index=True)
+    title = Column(String(512), nullable=False)
+    body = Column(Text, nullable=True)
+    state = Column(String(32), nullable=False, index=True)
+    draft = Column(Boolean, nullable=False, default=False)
+    author_login = Column(String(255), nullable=True)
+    assignees = Column(_json_type(), nullable=False, default=list)
+    requested_reviewers = Column(_json_type(), nullable=False, default=list)
+    base_branch = Column(String(255), nullable=True)
+    head_branch = Column(String(255), nullable=True)
+    merged = Column(Boolean, nullable=False, default=False)
+    github_created_at = Column(DateTime(timezone=True), nullable=True)
+    github_updated_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    github_closed_at = Column(DateTime(timezone=True), nullable=True)
+    github_merged_at = Column(DateTime(timezone=True), nullable=True)
+    html_url = Column(String(1024), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    sync_state = relationship("GitHubRepositorySyncState", back_populates="pull_requests")
+    reviews = relationship("GitHubPullRequestReview", back_populates="pull_request", cascade="all, delete-orphan")
+
+
+class GitHubCommit(Base):
+    __tablename__ = "github_commits"
+    __table_args__ = (
+        UniqueConstraint(
+            "sync_state_id",
+            "sha",
+            name="uq_github_commits_repo_sha",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    sync_state_id = Column(
+        Integer,
+        ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sha = Column(String(64), nullable=False, index=True)
+    message = Column(Text, nullable=False)
+    author_name = Column(String(255), nullable=True)
+    author_email = Column(String(255), nullable=True)
+    committer_name = Column(String(255), nullable=True)
+    committer_email = Column(String(255), nullable=True)
+    committed_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    html_url = Column(String(1024), nullable=False)
+    branch = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    sync_state = relationship("GitHubRepositorySyncState", back_populates="commits")
+
+
+class GitHubPullRequestReview(Base):
+    __tablename__ = "github_pull_request_reviews"
+    __table_args__ = (
+        UniqueConstraint(
+            "sync_state_id",
+            "github_review_id",
+            name="uq_github_pr_reviews_repo_review_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    sync_state_id = Column(
+        Integer,
+        ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    pull_request_id = Column(
+        Integer,
+        ForeignKey("github_pull_requests.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    github_review_id = Column(BigInteger, nullable=False, index=True)
+    reviewer_login = Column(String(255), nullable=True)
+    state = Column(String(64), nullable=False)
+    body = Column(Text, nullable=True)
+    submitted_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    commit_sha = Column(String(64), nullable=True)
+    html_url = Column(String(1024), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    sync_state = relationship("GitHubRepositorySyncState", back_populates="reviews")
+    pull_request = relationship("GitHubPullRequest", back_populates="reviews")
