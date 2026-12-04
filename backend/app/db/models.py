@@ -8,6 +8,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
@@ -377,10 +378,14 @@ def _create_creator_membership(mapper, connection, project) -> None:
 
 class Organization(Base):
     __tablename__ = "organizations"
+    __table_args__ = (
+        UniqueConstraint("slug", name="organizations_slug_key"),
+        Index("ix_organizations_slug", "slug", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False)
-    slug = Column(String(255), nullable=False, unique=True, index=True)
+    slug = Column(String(255), nullable=False)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
@@ -621,7 +626,7 @@ class IntegrationConnection(Base):
     id = Column(Integer, primary_key=True, index=True)
     organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=False, index=True)
     connected_by = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    provider = Column(_enum_column(IntegrationProvider, "integration_provider"), nullable=False)
+    provider = Column(_enum_column(IntegrationProvider, "integration_provider"), nullable=False, index=True)
     external_account_id = Column(String(255), nullable=False)
     external_account_type = Column(String(50), nullable=True)
     display_name = Column(String(255), nullable=True)
@@ -650,7 +655,7 @@ class IntegrationRepository(Base):
         ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     integration_connection_id = Column(
         Integer,
         ForeignKey("integration_connections.id", ondelete="CASCADE"),
@@ -668,7 +673,7 @@ class IntegrationRepository(Base):
     owner = Column(String(255), nullable=False)
     name = Column(String(255), nullable=False)
     default_branch = Column(String(255), nullable=True)
-    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    is_active = Column(Boolean, nullable=False, default=True, server_default=text("true"), index=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
@@ -679,12 +684,12 @@ class IntegrationRepository(Base):
 class IntegrationInstallState(Base):
     __tablename__ = "integration_install_states"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     state_token_hash = Column(String(128), unique=True, nullable=False, index=True)
     organization_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    provider = Column(_enum_column(IntegrationProvider, "integration_install_provider"), nullable=False)
+    provider = Column(String(50), nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
     used_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
@@ -725,7 +730,7 @@ class GitHubRepositorySyncState(Base):
         ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     integration_connection_id = Column(
         Integer,
         ForeignKey("integration_connections.id", ondelete="CASCADE"),
@@ -742,12 +747,12 @@ class GitHubRepositorySyncState(Base):
     issues_cursor = Column(String(64), nullable=True)
     pulls_cursor = Column(String(64), nullable=True)
     commits_cursor = Column(String(64), nullable=True)
-    sync_status = Column(String(50), nullable=False, default="idle", index=True)
+    sync_status = Column(String(50), nullable=False, default="idle", server_default=text("'idle'"), index=True)
     last_error_summary = Column(Text, nullable=True)
-    issue_count = Column(Integer, nullable=False, default=0)
-    pull_request_count = Column(Integer, nullable=False, default=0)
-    commit_count = Column(Integer, nullable=False, default=0)
-    review_count = Column(Integer, nullable=False, default=0)
+    issue_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    pull_request_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    commit_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    review_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
@@ -762,7 +767,7 @@ class GitHubRepositorySyncState(Base):
 class GitHubSyncRun(Base):
     __tablename__ = "github_sync_runs"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     sync_state_id = Column(
         Integer,
         ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
@@ -783,15 +788,15 @@ class GitHubSyncRun(Base):
     )
     started_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     completed_at = Column(DateTime(timezone=True), nullable=True)
-    status = Column(String(50), nullable=False, default="pending", index=True)
-    imported_count = Column(Integer, nullable=False, default=0)
-    updated_count = Column(Integer, nullable=False, default=0)
-    issues_synced = Column(Integer, nullable=False, default=0)
-    pull_requests_synced = Column(Integer, nullable=False, default=0)
-    commits_synced = Column(Integer, nullable=False, default=0)
-    reviews_synced = Column(Integer, nullable=False, default=0)
-    is_incremental = Column(Boolean, nullable=False, default=False)
-    capped = Column(Boolean, nullable=False, default=False)
+    status = Column(String(50), nullable=False, default="pending", server_default=text("'pending'"), index=True)
+    imported_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    updated_count = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    issues_synced = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    pull_requests_synced = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    commits_synced = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    reviews_synced = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    is_incremental = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    capped = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     error_summary = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
@@ -810,7 +815,7 @@ class GitHubIssue(Base):
         ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     sync_state_id = Column(
         Integer,
         ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
@@ -829,7 +834,7 @@ class GitHubIssue(Base):
     github_updated_at = Column(DateTime(timezone=True), nullable=True, index=True)
     github_closed_at = Column(DateTime(timezone=True), nullable=True)
     html_url = Column(String(1024), nullable=False)
-    is_deleted = Column(Boolean, nullable=False, default=False)
+    is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
@@ -846,7 +851,7 @@ class GitHubPullRequest(Base):
         ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     sync_state_id = Column(
         Integer,
         ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
@@ -858,13 +863,13 @@ class GitHubPullRequest(Base):
     title = Column(String(512), nullable=False)
     body = Column(Text, nullable=True)
     state = Column(String(32), nullable=False, index=True)
-    draft = Column(Boolean, nullable=False, default=False)
+    draft = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     author_login = Column(String(255), nullable=True)
     assignees = Column(_json_type(), nullable=False, default=list)
     requested_reviewers = Column(_json_type(), nullable=False, default=list)
     base_branch = Column(String(255), nullable=True)
     head_branch = Column(String(255), nullable=True)
-    merged = Column(Boolean, nullable=False, default=False)
+    merged = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     github_created_at = Column(DateTime(timezone=True), nullable=True)
     github_updated_at = Column(DateTime(timezone=True), nullable=True, index=True)
     github_closed_at = Column(DateTime(timezone=True), nullable=True)
@@ -887,7 +892,7 @@ class GitHubCommit(Base):
         ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     sync_state_id = Column(
         Integer,
         ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
@@ -919,7 +924,7 @@ class GitHubPullRequestReview(Base):
         ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     sync_state_id = Column(
         Integer,
         ForeignKey("github_repository_sync_states.id", ondelete="CASCADE"),
