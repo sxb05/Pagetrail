@@ -50,3 +50,59 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     assert heads == ["004_github_integration"]
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints
+
+
+
+def test_migration_004_target_validation():
+    import pytest
+    from scripts.verify_migration_004 import validate_database_target
+
+    url = validate_database_target(
+        "postgresql+psycopg://user:pass@db.example.com:5432/postgres",
+        "db.example.com",
+    )
+    assert url.host == "db.example.com"
+
+    with pytest.raises(RuntimeError, match="host mismatch"):
+        validate_database_target(
+            "postgresql+psycopg://user:pass@wrong.example.com:5432/postgres",
+            "db.example.com",
+        )
+
+    with pytest.raises(RuntimeError, match="PostgreSQL"):
+        validate_database_target("sqlite:///local.db", "db.example.com")
+
+
+def test_migration_004_preflight_and_post_verify(tmp_path):
+    import pytest
+    from sqlalchemy import create_engine, text
+    from scripts.verify_migration_004 import run_post_verify, run_preflight
+    from scripts.verify_migration_target import PROJECT_OPERATION_TABLES
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(64) NOT NULL)"))
+        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('002_project_operations')"))
+        with pytest.raises(RuntimeError, match="Unexpected Alembic revision"):
+            run_preflight(conn, schema=None)
+
+        conn.execute(text("UPDATE alembic_version SET version_num = '003_personal_organizations'"))
+        with pytest.raises(RuntimeError, match="Prerequisite project-operation tables"):
+            run_preflight(conn, schema=None)
+
+        for table in PROJECT_OPERATION_TABLES:
+            if table == "integration_connections":
+                conn.execute(text("CREATE TABLE integration_connections (id INTEGER PRIMARY KEY)"))
+            else:
+                conn.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
+
+        assert run_preflight(conn, schema=None) == "ready"
+
+        # Simulate migration 004 applied
+        conn.execute(text("ALTER TABLE integration_connections ADD COLUMN external_account_type VARCHAR(50)"))
+        conn.execute(text("CREATE TABLE integration_repositories (id INTEGER PRIMARY KEY)"))
+        conn.execute(text("CREATE TABLE integration_install_states (id INTEGER PRIMARY KEY)"))
+        conn.execute(text("UPDATE alembic_version SET version_num = '004_github_integration'"))
+
+        assert run_preflight(conn, schema=None) == "already_applied"
+        run_post_verify(conn, schema=None)

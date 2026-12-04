@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GoogleLogin } from "@react-oauth/google";
 import { AnimatePresence, motion } from "framer-motion";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
@@ -221,65 +221,65 @@ function AuthPage({
         </aside>
         <div className="login-card">
           <div className="login-heading">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={isRegisterMode ? "register" : "login"}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <p className="login-eyebrow">{isRegisterMode ? "Start creating" : "Welcome back"}</p>
-              <h1 id="login-title">{isRegisterMode ? "Create your workspace" : "Continue to Pagetrail"}</h1>
-              <p>{isRegisterMode
-                ? "Create an account to start organising projects."
-                : "Sign in to continue your projects and conversations."}</p>
-            </motion.div>
-          </AnimatePresence>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={isRegisterMode ? "register" : "login"}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <p className="login-eyebrow">{isRegisterMode ? "Start creating" : "Welcome back"}</p>
+                <h1 id="login-title">{isRegisterMode ? "Create your workspace" : "Continue to Pagetrail"}</h1>
+                <p>{isRegisterMode
+                  ? "Create an account to start organising projects."
+                  : "Sign in to continue your projects and conversations."}</p>
+              </motion.div>
+            </AnimatePresence>
           </div>
-        <form className="auth-form" onSubmit={onSubmit}>
-          <label className="auth-field">
-            <span>Username</span>
-            <span className="auth-input-wrap">
-              <input type="text" name="username" autoComplete="username" required minLength={3} maxLength={255} pattern="[A-Za-z0-9_.-]+" placeholder="alex.smith" title="Letters, numbers, dots, underscores, and hyphens only" />
-            </span>
-          </label>
-          <label className="auth-field">
-            <span>Password</span>
-            <span className="auth-input-wrap">
-              <input type={showPassword ? "text" : "password"} name="password" autoComplete={isRegisterMode ? "new-password" : "current-password"} required minLength={8} maxLength={128} placeholder="At least 8 characters" />
-              <button type="button" className="password-toggle" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Hide password" : "Show password"}>
-                {showPassword ? "Hide" : "Show"}
-              </button>
-            </span>
-          </label>
-          {error && <p className="auth-error" role="alert">{error}</p>}
-          <button className="login-button" type="submit" disabled={isSubmitting}>
-            <span>{isSubmitting ? "Please wait…" : isRegisterMode ? "Create account" : "Continue to Pagetrail"}</span>
-            <ArrowUp size={17} />
-          </button>
-        </form>
-        <div className="google-login-divider"><span>or</span></div>
-        <div className="google-login">
-          <GoogleLogin
-            onSuccess={(response) => {
-              if (response.credential) {
-                onGoogleSuccess(response.credential);
-              } else {
-                onGoogleError();
-              }
-            }}
-            onError={onGoogleError}
-            useOneTap={false}
-          />
-        </div>
-        <p className="auth-switch">
-          {isRegisterMode ? "Already have an account?" : "New to Pagetrail?"}
-          <button type="button" onClick={() => onModeChange(!isRegisterMode)}>
-            {isRegisterMode ? "Log in" : "Create an account"}
-          </button>
-        </p>
-        <p className="login-note">Private by design. Your conversations and documents belong to you.</p>
+          <form className="auth-form" onSubmit={onSubmit}>
+            <label className="auth-field">
+              <span>Username</span>
+              <span className="auth-input-wrap">
+                <input type="text" name="username" autoComplete="username" required minLength={3} maxLength={255} pattern="[A-Za-z0-9_.-]+" placeholder="alex.smith" title="Letters, numbers, dots, underscores, and hyphens only" />
+              </span>
+            </label>
+            <label className="auth-field">
+              <span>Password</span>
+              <span className="auth-input-wrap">
+                <input type={showPassword ? "text" : "password"} name="password" autoComplete={isRegisterMode ? "new-password" : "current-password"} required minLength={8} maxLength={128} placeholder="At least 8 characters" />
+                <button type="button" className="password-toggle" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Hide password" : "Show password"}>
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </span>
+            </label>
+            {error && <p className="auth-error" role="alert">{error}</p>}
+            <button className="login-button" type="submit" disabled={isSubmitting}>
+              <span>{isSubmitting ? "Please wait…" : isRegisterMode ? "Create account" : "Continue to Pagetrail"}</span>
+              <ArrowUp size={17} />
+            </button>
+          </form>
+          <div className="google-login-divider"><span>or</span></div>
+          <div className="google-login">
+            <GoogleLogin
+              onSuccess={(response) => {
+                if (response.credential) {
+                  onGoogleSuccess(response.credential);
+                } else {
+                  onGoogleError();
+                }
+              }}
+              onError={onGoogleError}
+              useOneTap={false}
+            />
+          </div>
+          <p className="auth-switch">
+            {isRegisterMode ? "Already have an account?" : "New to Pagetrail?"}
+            <button type="button" onClick={() => onModeChange(!isRegisterMode)}>
+              {isRegisterMode ? "Log in" : "Create an account"}
+            </button>
+          </p>
+          <p className="login-note">Private by design. Your conversations and documents belong to you.</p>
         </div>
       </section>
     </main>
@@ -290,6 +290,7 @@ function App() {
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
     return !!localStorage.getItem("access_token");
   });
+  const [locationPath, setLocationPath] = useState<string>(() => window.location.pathname);
   const [route, setRoute] = useState<AppRoute>(() => {
     const path = window.location.pathname;
     if (
@@ -355,7 +356,9 @@ function App() {
 
   const navigate = (path: string) => {
     window.history.pushState(null, "", path);
-    setRoute(routeForPath(path));
+    const nextPathname = window.location.pathname;
+    setLocationPath(nextPathname);
+    setRoute(routeForPath(nextPathname));
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   };
 
@@ -363,12 +366,12 @@ function App() {
     navigate(isLoggedIn ? "/overview" : "/login");
   };
 
-  const authenticatedFetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
+  const authenticatedFetch = useCallback((input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
     const token = localStorage.getItem("access_token");
     if (token) headers.set("Authorization", `Bearer ${token}`);
     return fetch(input, { ...init, headers });
-  };
+  }, []);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -475,7 +478,9 @@ function App() {
 
   useEffect(() => {
     const handlePopState = () => {
-      const nextRoute = routeForPath(window.location.pathname);
+      const nextPathname = window.location.pathname;
+      const nextRoute = routeForPath(nextPathname);
+      setLocationPath(nextPathname);
       setRoute(nextRoute);
       window.requestAnimationFrame(() => {
         const hash = window.location.hash.slice(1);
@@ -828,6 +833,7 @@ function App() {
     }
     return (
       <Projects
+        key={locationPath}
         authenticatedFetch={authenticatedFetch}
         navigate={navigate}
         username={username}
