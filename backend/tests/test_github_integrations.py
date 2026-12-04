@@ -399,3 +399,66 @@ def test_missing_or_invalid_github_credentials_and_api_errors(client_and_db, mon
     )
     assert gh_err.status_code == 502
 
+
+
+
+def test_expired_state_unauthorized_user_and_missing_installation_id(client_and_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.db.models import IntegrationInstallState
+
+    client, session_factory = client_and_db
+    alice_headers = _register_and_login(client, "alice_cb")
+    bob_headers = _register_and_login(client, "bob_cb")
+
+    alice_org = client.get("/api/organizations", headers=alice_headers).json()[0]["id"]
+    alice_proj = client.post(
+        "/api/projects",
+        headers=alice_headers,
+        json={"organization_id": alice_org, "name": "Callback Project"},
+    ).json()["id"]
+
+    # 1. Expired state returns 400
+    expired_state = client.post(
+        "/api/integrations/github/install",
+        headers=alice_headers,
+        json={"organization_id": alice_org, "project_id": alice_proj},
+    ).json()["state"]
+    with session_factory() as db:
+        row = db.query(IntegrationInstallState).order_by(IntegrationInstallState.id.desc()).first()
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+
+    exp_res = client.post(
+        "/api/integrations/github/callback",
+        headers=alice_headers,
+        json={"state": expired_state, "installation_id": 123, "setup_action": "install"},
+    )
+    assert exp_res.status_code == 400
+
+    # 2. Unauthorized user (Bob) cannot consume Alice's state -> 403
+    alice_state = client.post(
+        "/api/integrations/github/install",
+        headers=alice_headers,
+        json={"organization_id": alice_org, "project_id": alice_proj},
+    ).json()["state"]
+    bob_res = client.post(
+        "/api/integrations/github/callback",
+        headers=bob_headers,
+        json={"state": alice_state, "installation_id": 123, "setup_action": "install"},
+    )
+    assert bob_res.status_code == 403
+
+    # 3. Missing installation_id returns cancelled status with project_id
+    no_install_state = client.post(
+        "/api/integrations/github/install",
+        headers=alice_headers,
+        json={"organization_id": alice_org, "project_id": alice_proj},
+    ).json()["state"]
+    no_install_res = client.post(
+        "/api/integrations/github/callback",
+        headers=alice_headers,
+        json={"state": no_install_state},
+    )
+    assert no_install_res.status_code == 200
+    assert no_install_res.json()["status"] == "cancelled"
+    assert no_install_res.json()["project_id"] == alice_proj

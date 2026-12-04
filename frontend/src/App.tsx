@@ -6,6 +6,7 @@ import Aurora from "./Aurora";
 import Landing from "./Landing";
 import Projects from "./Projects";
 import Overview from "./Overview";
+import GitHubSetup from "./GitHubSetup";
 import {
   ArrowUp,
   ChevronDown,
@@ -34,7 +35,7 @@ type UploadedDoc = {
   size?: number;
 };
 
-type AppRoute = "landing" | "login" | "signup" | "app" | "overview" | "projects" | "not-found";
+type AppRoute = "landing" | "login" | "signup" | "app" | "overview" | "projects" | "github-setup" | "not-found";
 
 function routeForPath(pathname: string): AppRoute {
   if (pathname === "/") return "landing";
@@ -43,14 +44,33 @@ function routeForPath(pathname: string): AppRoute {
   if (pathname === "/overview") return "overview";
   if (pathname === "/app" || pathname.startsWith("/chat/")) return "app";
   if (pathname === "/projects" || pathname.startsWith("/projects/")) return "projects";
+  if (pathname === "/github/setup") return "github-setup";
   return "not-found";
 }
 
 function protectedRedirect(): string {
   const redirect = new URLSearchParams(window.location.search).get("redirect");
-  return redirect && (redirect === "/app" || redirect.startsWith("/chat/") || redirect === "/overview" || redirect === "/projects" || redirect.startsWith("/projects/"))
-    ? redirect
-    : "/overview";
+  if (!redirect || !redirect.startsWith("/") || redirect.startsWith("//") || redirect.startsWith("/\\")) {
+    return "/overview";
+  }
+  try {
+    const parsed = new URL(redirect, window.location.origin);
+    if (parsed.origin !== window.location.origin) {
+      return "/overview";
+    }
+    const targetRoute = routeForPath(parsed.pathname);
+    if (
+      targetRoute === "app" ||
+      targetRoute === "overview" ||
+      targetRoute === "projects" ||
+      targetRoute === "github-setup"
+    ) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    return "/overview";
+  }
+  return "/overview";
 }
 
 function formatFileSize(bytes?: number): string {
@@ -354,13 +374,13 @@ function App() {
     localStorage.setItem("sidebar_open", "false");
   };
 
-  const navigate = (path: string) => {
+  const navigate = useCallback((path: string) => {
     window.history.pushState(null, "", path);
     const nextPathname = window.location.pathname;
     setLocationPath(nextPathname);
     setRoute(routeForPath(nextPathname));
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
-  };
+  }, []);
 
   const enterApp = () => {
     navigate(isLoggedIn ? "/overview" : "/login");
@@ -496,7 +516,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const isPublicRoute = route === "landing" || route === "login" || route === "signup" || route === "not-found";
+    const isPublicRoute = route === "landing" || route === "login" || route === "signup" || route === "github-setup" || route === "not-found";
     document.documentElement.classList.toggle("public-route", isPublicRoute);
     document.body.classList.toggle("public-route", isPublicRoute);
   }, [route]);
@@ -533,10 +553,10 @@ function App() {
   }, [conversations, isLoggedIn]);
 
   useEffect(() => {
-    if ((route === "app" || route === "overview" || route === "projects") && !isLoggedIn) {
-      navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
+    if ((route === "app" || route === "overview" || route === "projects" || route === "github-setup") && !isLoggedIn) {
+      navigate(`/login?redirect=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
     }
-  }, [route, isLoggedIn]);
+  }, [route, isLoggedIn, navigate]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -824,6 +844,18 @@ function App() {
 
   if (route === "app" && !isLoggedIn) {
     return <main aria-busy="true">Checking authentication…</main>;
+  }
+
+  if (route === "github-setup") {
+    if (!isLoggedIn) {
+      return <main aria-busy="true">Checking authentication…</main>;
+    }
+    return (
+      <GitHubSetup
+        authenticatedFetch={authenticatedFetch}
+        navigate={navigate}
+      />
+    );
   }
 
   if (route === "projects") {

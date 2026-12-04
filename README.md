@@ -563,7 +563,16 @@ CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 
 # Guardrails
 PAGETRAIL_GUARDRAILS=true
+
+# GitHub App Integration (Setup URL: https://pagetrail.onrender.com/github/setup)
+GITHUB_APP_ID=<github-app-id>
+GITHUB_APP_SLUG=<github-app-slug>
+GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
 ```
+
+Configure the GitHub App **Setup URL** (and enable **Redirect on update**) to:
+- Production: `https://pagetrail.onrender.com/github/setup`
+- Local development: `http://localhost:5173/github/setup`
 
 Never commit `.env` or expose server-side secrets in frontend code.
 

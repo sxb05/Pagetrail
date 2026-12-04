@@ -42,7 +42,7 @@ guardrails-ai-detect-pii
 python-dotenv
 
 # Web API framework
-fastapi
+fastapi==0.117.1
 uvicorn[standard]
 python-multipart
 pydantic==2.13.5

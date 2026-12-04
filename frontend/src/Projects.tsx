@@ -59,7 +59,7 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
   const [metrics, setMetrics] = useState({ active_projects: 0, total_tasks: 0, completed_tasks: 0, overdue_tasks: 0, blocked_tasks: 0 });
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.has("state") && (params.has("installation_id") || params.has("setup_action"))
+    return params.get("tab") === "integrations" || params.has("github")
       ? "integrations"
       : "overview";
   });
@@ -290,7 +290,6 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
               <Integrations
                 project={project}
                 authenticatedFetch={authenticatedFetch}
-                onSelectTab={() => setActiveTab("integrations")}
               />
             )}
           </div>
@@ -439,11 +438,9 @@ type ConnectedRepository = {
 function Integrations({
   project,
   authenticatedFetch,
-  onSelectTab,
 }: {
   project: Project;
   authenticatedFetch: Props["authenticatedFetch"];
-  onSelectTab: () => void;
 }) {
   const [connections, setConnections] = useState<GitHubConnection[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | null>(null);
@@ -484,41 +481,19 @@ function Integrations({
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const state = params.get("state");
-    const setupAction = params.get("setup_action");
-    const rawInstallationId = params.get("installation_id");
+    const githubResult = params.get("github");
 
-    const run = async () => {
-      if (state && (rawInstallationId || setupAction)) {
-        onSelectTab();
-        setBusyAction("callback");
-        setError("");
-        try {
-          const response = await authenticatedFetch("/api/integrations/github/callback", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              state,
-              installation_id: rawInstallationId ? Number(rawInstallationId) : null,
-              setup_action: setupAction,
-            }),
-          });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok) {
-            throw new Error(data.detail || "Unable to complete GitHub installation.");
-          }
-          setStatusMessage(data.detail || "GitHub App status updated.");
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "GitHub installation failed.");
-        } finally {
-          setBusyAction(null);
-          window.history.replaceState({}, "", window.location.pathname);
-        }
-      }
-      await loadIntegrations();
-    };
+    if (githubResult === "connected") {
+      setStatusMessage("GitHub App installation connected.");
+    } else if (githubResult === "cancelled") {
+      setStatusMessage("GitHub App installation was cancelled.");
+    }
 
-    void run();
+    if (params.has("tab") || params.has("github")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+
+    void loadIntegrations();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, project.organization_id]);
 
