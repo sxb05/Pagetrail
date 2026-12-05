@@ -18,6 +18,7 @@ from app.services.guardrails import (
 )
 from app.api.routes.auth import CurrentUser
 from app.core.paths import UPLOAD_DIR
+from app.db.identity import checkpoint_user_identity, set_connection_user_id
 from app.db.session import (
     conversation_belongs_to_user,
     create_update_convo,
@@ -226,16 +227,17 @@ def chat(request: ChatRequest, current_user: CurrentUser) -> dict[str, str]:
                 request.thread_id,
             )
 
-            result = agent.invoke(
-                {"messages": [{"role": "user", "content": prompt}]},
-                config={
-                    "configurable": {
-                        "thread_id": checkpoint_thread_id,
-                        "conversation_thread_id": request.thread_id,
-                        "user_id": current_user.id,
-                    }
-                },
-            )
+            with checkpoint_user_identity(current_user.id):
+                result = agent.invoke(
+                    {"messages": [{"role": "user", "content": prompt}]},
+                    config={
+                        "configurable": {
+                            "thread_id": checkpoint_thread_id,
+                            "conversation_thread_id": request.thread_id,
+                            "user_id": current_user.id,
+                        }
+                    },
+                )
 
             answer = last_assistant_text(result["messages"])
 
@@ -280,7 +282,8 @@ def list_files(thread_id: str, current_user: CurrentUser) -> list[dict[str, Any]
         .group_by(rag_documents.c.source)
     )
 
-    with engine.connect() as connection:
+    with engine.begin() as connection:
+        set_connection_user_id(connection, current_user.id)
         rows = connection.execute(statement).mappings().all()
 
     return [
@@ -302,6 +305,7 @@ def delete_file(
     )
 
     with engine.begin() as connection:
+        set_connection_user_id(connection, current_user.id)
         connection.execute(statement)
 
     return {"deleted": True}
@@ -334,7 +338,10 @@ async def upload_file(
 
         destination.write_bytes(contents)
         result = add_document_to_vector_store(
-            str(destination), thread_id, original_filename=original_name
+            str(destination),
+            thread_id,
+            user_id=current_user.id,
+            original_filename=original_name,
         )
         result["size"] = len(contents)
         return result

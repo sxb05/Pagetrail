@@ -140,3 +140,81 @@ retrying, inspect `alembic_version` and application logs, restore only under
 the organization's incident procedure if rollback is required, and resolve the
 failed SQL manually. Do not reset or drop tables. Do not edit an already
 applied migration; add a new forward-only repair revision.
+
+## Database identity and RLS prerequisites (Task 02B)
+
+The custom HS256 JWT currently uses `sub` for the username and `exp` for the
+expiry (30 minutes by default). There is no refresh-token endpoint; clients
+sign in again to obtain a new access token. New tokens retain those claims and
+add `uid`, the stable `users.id`.
+The backend verifies the signature and expiry, requires a positive integer
+`uid`, then uses it to set transaction-local `app.user_id` with a bound
+parameter. It never takes that setting from a request field. Tokens issued
+before this change have no `uid` and are rejected; users must sign in again
+after deployment. No production role, URL, or environment variable was
+changed by Task 02B.
+
+SQLAlchemy sessions apply the setting at each PostgreSQL transaction start.
+The RAG engine applies it inside each transaction, and the LangGraph
+checkpointer pool applies it on each connection checkout inside the same
+transaction as the checkpoint query. Empty identity is applied to anonymous
+transactions; PostgreSQL `SET LOCAL` semantics ensure it cannot survive the
+transaction or leak through a pooled connection. Policies should safely handle
+an empty/missing setting, for example with `NULLIF(current_setting('app.user_id',
+true), '')::integer`.
+
+Signup, password login, and Google login have no verified Pagetrail JWT yet.
+They run with an empty database identity. Before enabling RLS on `users`,
+revision 006 must provide a separate, narrowly scoped authentication path
+(such as fixed-search-path `SECURITY DEFINER` functions with `PUBLIC` execution
+revoked and execution granted only to the runtime role, or a separately
+credentialed auth role). It must support username/password lookup for the
+existing application-side password verifier, user creation, and Google
+account lookup/link/create without exposing a generic unauthenticated user
+table read or write policy. Authenticated `/me` lookups use `uid` and the
+transaction-local identity. Runtime application code no longer invokes
+`PostgresSaver.setup()`; checkpoint table and policy changes must be
+migration-owned.
+
+### Ownership sources for revision 006
+
+Policies must follow the actual columns and foreign keys in
+`backend/app/db/models.py` and Alembic revisions 001-005; these are ownership
+paths to design policies around, not policies themselves:
+
+| Tables | Existing ownership/relationship path |
+|---|---|
+| `users` | `users.id` is the JWT `uid`; self-row access only after authentication. Registration and credential lookup need the separate auth path described above. |
+| `conversations` | `user_id -> users.id`. |
+| `chat_messages` | `user_id -> users.id` and `thread_id -> conversations.thread_id`; enforce that the message owner and parent conversation both match the identity. |
+| `long_term_memory` | `user_id -> users.id`; optional `thread_id -> conversations.thread_id`; enforce the parent conversation ownership when a thread is present. |
+| `rag_documents` | Has `thread_id` but no declared FK or `user_id`; resolve ownership through `conversations.thread_id -> conversations.user_id`. |
+| `organizations`, `organization_members` | `organizations.created_by -> users.id`; membership rows connect `organization_id` to `user_id`. Organization access should use membership, including owner/admin role checks for writes. |
+| `projects`, `project_members` | `projects.organization_id -> organizations.id`, `projects.created_by -> users.id`; project membership connects `project_id` to `user_id`. |
+| `tasks`, `milestones`, `task_dependencies` | Tasks and milestones belong to `project_id`; task `created_by` and optional `assignee_id` reference users, with an assignee/project membership FK. Dependencies reference both tasks and their shared `project_id`. |
+| `meeting_notes`, `project_documents` | Each belongs to `project_id`; respectively `created_by` and `uploaded_by` reference users. |
+| `integration_connections`, `integration_install_states`, `integration_repositories`, `audit_logs` | Connections and install state belong to an organization, with connector/user references; repositories link a connection and project; audit rows link organization, optional project, and actor. |
+| GitHub sync tables (`github_repository_sync_states`, `github_sync_runs`, `github_issues`, `github_pull_requests`, `github_commits`, `github_pull_request_reviews`) | Sync state belongs to an integration connection; runs and imported records belong to the sync state, runs optionally link an integration repository and triggering user, and reviews also link a pull request. Resolve through the organization/project membership path, not GitHub account identifiers. |
+| `agent_runs`, `agent_approvals`, `agent_events`, `agent_artifacts`, `agent_schedules` | Runs link organization, optional project, and requester; approvals/events/artifacts link to a run (and artifacts also link project and creator); schedules link organization, optional project, and creator. |
+| LangGraph `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` | These tables have no user FK. Their shared `thread_id` is server-generated as `user:<uid>:conversation:<conversation-thread-id>`; policies must scope the thread to the transaction identity. `checkpoint_migrations` is global migration metadata and must not be set up or modified by the runtime role. |
+
+`conversations.user_id`, `chat_messages.user_id`, `long_term_memory.user_id`,
+and `long_term_memory.thread_id` are nullable; legacy null-owned rows need an
+explicit migration/backfill or exclusion decision before enforcing owner
+policies. `rag_documents` ownership is indirect and has no FK to enforce.
+Revision 006 must also define organization/project membership semantics for
+reads and writes (including cross-organization consistency); do not infer
+missing foreign keys or ownership columns.
+
+The production `pagetrail_runtime` role currently has no `LOGIN` privilege.
+That and the runtime database URL remain deployment blockers: after 006 is
+reviewed and applied through the migration process, operations must separately
+provision the approved least-privilege runtime connection. Keep that role
+`NOBYPASSRLS`, non-superuser, without schema `CREATE`, and limited to explicit
+application-table grants. Do not use the migration/admin role for normal
+application traffic.
+
+Task 02B.1's auth-bootstrap decision, threat boundary, ownership/backfill
+assessment, proposed CRUD policy matrix, and migration blockers are recorded
+in [RLS_READINESS.md](./RLS_READINESS.md). No policy SQL or migration 006 is
+installed by that report.

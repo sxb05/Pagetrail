@@ -5,12 +5,13 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import URL, make_url
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy.engine import Connection, URL, make_url
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.db.base import Base
+from app.db.identity import set_connection_user_id
 from app.db.models import (
     ChatMessage,
     Conversation,
@@ -157,6 +158,31 @@ SessionLocal = sessionmaker(
 )
 
 
+@event.listens_for(Session, "after_begin")
+def _set_transaction_user_identity(
+    session: Session,
+    _transaction: object,
+    connection: Connection,
+) -> None:
+    set_connection_user_id(
+        connection,
+        session.info.get("app_user_id"),
+    )
+
+
+def set_session_user_id(session: Session, user_id: int | None) -> None:
+    if user_id is not None and (
+        isinstance(user_id, bool)
+        or not isinstance(user_id, int)
+        or user_id < 1
+    ):
+        raise ValueError("Database user identity must be a positive integer.")
+
+    session.info["app_user_id"] = user_id
+    if session.in_transaction():
+        set_connection_user_id(session.connection(), user_id)
+
+
 
 def get_db():
     db = SessionLocal()
@@ -205,6 +231,7 @@ def create_update_convo(
     thread_id: str, user_id: int, first_message: str, name: str = "New Conversation"
 ) -> bool:
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         conversation = session.query(Conversation).filter_by(thread_id=thread_id).first()
         if conversation:
@@ -226,6 +253,7 @@ def create_update_convo(
 
 def conversation_belongs_to_user(thread_id: str, user_id: int) -> bool:
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         return (
             session.query(Conversation)
@@ -239,6 +267,7 @@ def conversation_belongs_to_user(thread_id: str, user_id: int) -> bool:
 
 def list_conversations(user_id: int):
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         conversations = (
             session.query(Conversation)
@@ -255,6 +284,7 @@ def list_conversations(user_id: int):
 
 def save_chat_message(thread_id: str, user_id: int, role: str, content: str) -> bool:
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         conversation = (
             session.query(Conversation)
@@ -279,6 +309,7 @@ def save_chat_message(thread_id: str, user_id: int, role: str, content: str) -> 
 
 def save_memory(thread_id: str, user_id: int, content: str):
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         conversation = (
             session.query(Conversation)
@@ -310,6 +341,7 @@ def save_memory(thread_id: str, user_id: int, content: str):
 
 def search_memory(thread_id: str, user_id: int, query: str):
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         memories = (
             session.query(LongTermMemory)
@@ -330,6 +362,7 @@ def search_memory(thread_id: str, user_id: int, query: str):
 
 def get_chat_history(thread_id: str, user_id: int):
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         messages = (
             session.query(ChatMessage)
@@ -349,6 +382,7 @@ def get_chat_history(thread_id: str, user_id: int):
 
 def delete_conversation(thread_id: str, user_id: int) -> bool:
     session = SessionLocal()
+    set_session_user_id(session, user_id)
     try:
         conversation = (
             session.query(Conversation)

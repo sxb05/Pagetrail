@@ -1,6 +1,9 @@
+import sys
+import types
+
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, insert
+from sqlalchemy import create_engine, func, insert, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -136,4 +139,82 @@ def test_user_cannot_delete_other_users_file(doc_test_env):
     user_b = doc_test_env["user_b"]
     bob_files = chat_route.list_files("thread-bob", user_b)
     assert [f["filename"] for f in bob_files] == ["bob_secret.docx"]
+
+
+def test_rag_document_write_uses_user_identity_and_checks_conversation_owner(
+    doc_test_env,
+    monkeypatch,
+):
+    class Document:
+        def __init__(self, page_content, metadata):
+            self.page_content = page_content
+            self.metadata = metadata
+
+    class TextSplitter:
+        def __init__(self, chunk_size, chunk_overlap):
+            self.chunk_size = chunk_size
+            self.chunk_overlap = chunk_overlap
+
+        def split_text(self, text):
+            return [text]
+
+    langchain_core = types.ModuleType("langchain_core")
+    langchain_core.__path__ = []
+    documents = types.ModuleType("langchain_core.documents")
+    documents.Document = Document
+    splitters = types.ModuleType("langchain_text_splitters")
+    splitters.RecursiveCharacterTextSplitter = TextSplitter
+    monkeypatch.setitem(sys.modules, "langchain_core", langchain_core)
+    monkeypatch.setitem(sys.modules, "langchain_core.documents", documents)
+    monkeypatch.setitem(sys.modules, "langchain_text_splitters", splitters)
+
+    applied_identities = []
+    vector = [0.0] * rag.EMBEDDING_DIM
+    monkeypatch.setattr(rag, "read_pdf", lambda _path: "Alice's private document")
+    monkeypatch.setattr(
+        rag,
+        "_get_embeddings",
+        lambda: types.SimpleNamespace(
+            embed_documents=lambda texts: [vector for _ in texts]
+        ),
+    )
+    monkeypatch.setattr(
+        rag,
+        "set_connection_user_id",
+        lambda _connection, user_id: applied_identities.append(user_id),
+    )
+
+    alice = doc_test_env["user_a"]
+    result = rag.add_document_to_vector_store(
+        "unused.txt",
+        "thread-alice",
+        user_id=alice.id,
+        original_filename="alice.txt",
+    )
+    assert result["num_chunks"] == 1
+    assert applied_identities == [alice.id]
+
+    with rag.engine.connect() as connection:
+        alice_documents = connection.execute(
+            select(func.count())
+            .select_from(rag.rag_documents)
+            .where(rag.rag_documents.c.thread_id == "thread-alice")
+        ).scalar_one()
+        bob_documents = connection.execute(
+            select(func.count())
+            .select_from(rag.rag_documents)
+            .where(rag.rag_documents.c.thread_id == "thread-bob")
+        ).scalar_one()
+
+    assert alice_documents == 4
+    assert bob_documents == 1
+
+    with pytest.raises(ValueError, match="access denied"):
+        rag.add_document_to_vector_store(
+            "unused.txt",
+            "thread-bob",
+            user_id=alice.id,
+            original_filename="unauthorized.txt",
+        )
+    assert applied_identities == [alice.id, alice.id]
 

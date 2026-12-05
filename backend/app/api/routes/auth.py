@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import User
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, set_session_user_id
 from app.schemas.auth import GoogleCredential, TokenResponse, UserCreate, UserResponse
 from app.core.config import settings
 from app.services.project_operations import ensure_personal_organization
@@ -80,11 +80,12 @@ def _verify_password(password: str, encoded_hash: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-def _create_access_token(username: str) -> str:
+def _create_access_token(username: str, user_id: int) -> str:
     jwt_secret = get_jwt_secret()
     header = {"alg": JWT_ALGORITHM, "typ": "JWT"}
     payload = {
         "sub": username,
+        "uid": user_id,
         "exp": int(
             (datetime.now(timezone.utc) + timedelta(minutes=TOKEN_EXPIRE_MINUTES)).timestamp()
         ),
@@ -98,7 +99,7 @@ def _create_access_token(username: str) -> str:
     return f"{header_segment}.{payload_segment}.{_encode_segment(signature)}"
 
 
-def _decode_access_token(token: str) -> str:
+def _decode_access_token(token: str) -> tuple[str, int]:
     jwt_secret = get_jwt_secret()
     try:
         header_segment, payload_segment, signature_segment = token.split(".")
@@ -112,13 +113,24 @@ def _decode_access_token(token: str) -> str:
             raise ValueError("Invalid token signature")
         header = json.loads(_decode_segment(header_segment))
         payload = json.loads(_decode_segment(payload_segment))
+        if not isinstance(header, dict) or not isinstance(payload, dict):
+            raise ValueError("Invalid token payload")
+        expires_at = payload.get("exp")
+        user_id = payload.get("uid")
         if header.get("alg") != JWT_ALGORITHM or header.get("typ") != "JWT":
             raise ValueError("Invalid token header")
-        if not isinstance(payload.get("sub"), str) or payload["exp"] <= datetime.now(
-            timezone.utc
-        ).timestamp():
+        if (
+            not isinstance(payload.get("sub"), str)
+            or not payload["sub"]
+            or isinstance(user_id, bool)
+            or not isinstance(user_id, int)
+            or user_id < 1
+            or isinstance(expires_at, bool)
+            or not isinstance(expires_at, (int, float))
+            or expires_at <= datetime.now(timezone.utc).timestamp()
+        ):
             raise ValueError("Expired token")
-        return payload["sub"]
+        return payload["sub"], user_id
     except (
         KeyError,
         TypeError,
@@ -189,7 +201,7 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return TokenResponse(
-        access_token=_create_access_token(user.username),
+        access_token=_create_access_token(user.username, user.id),
         token_type="bearer",
     )
 
@@ -276,7 +288,7 @@ def google_login(
         ) from None
 
     return TokenResponse(
-        access_token=_create_access_token(user.username),
+        access_token=_create_access_token(user.username, user.id),
         token_type="bearer",
     )
 
@@ -285,8 +297,13 @@ def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)],
     db: Annotated[Session, Depends(get_db)],
 ) -> User:
-    username = _decode_access_token(token)
-    user = db.query(User).filter(User.username == username).first()
+    username, user_id = _decode_access_token(token)
+    set_session_user_id(db, user_id)
+    user = (
+        db.query(User)
+        .filter(User.id == user_id, User.username == username)
+        .first()
+    )
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
