@@ -168,6 +168,12 @@ def test_document_retrieval_only_returns_documents_for_owner(monkeypatch):
     try:
         Base.metadata.create_all(bind=test_engine)
         rag.metadata.create_all(bind=test_engine)
+        applied_identities = []
+        monkeypatch.setattr(
+            rag,
+            "set_connection_user_id",
+            lambda _connection, user_id: applied_identities.append(user_id),
+        )
         monkeypatch.setattr(rag, "engine", test_engine)
         TestSessionLocal = sessionmaker(
             bind=test_engine,
@@ -277,6 +283,7 @@ def test_document_retrieval_only_returns_documents_for_owner(monkeypatch):
 
         assert isinstance(user_b_results, list)
         assert [item["content"] for item in user_b_results] == ["B private document"]
+        assert applied_identities == [user_a_id, user_a_id, user_b_id]
 
     finally:
         rag.metadata.drop_all(bind=test_engine)
@@ -299,3 +306,26 @@ def test_checkpoint_ids_are_isolated_by_user():
     assert user_a_checkpoint == build_checkpoint_thread_id(
         101, conversation_id
     )
+
+
+def test_verified_jwt_identity_cannot_be_overridden(isolated_db, monkeypatch):
+    from app.api.routes import auth
+
+    monkeypatch.setattr(auth, "get_jwt_secret", lambda: "test-secret-value")
+    user_a_id = isolated_db["user_a_id"]
+    token = auth._create_access_token("user_a", user_a_id)
+
+    with db_session.SessionLocal() as db:
+        current_user = auth.get_current_user(token, db)
+        assert current_user.id == user_a_id
+        assert db.info["app_user_id"] == user_a_id
+
+    header, payload, signature = token.split(".")
+    claims = auth.json.loads(auth._decode_segment(payload))
+    claims["uid"] = isolated_db["user_b_id"]
+    tampered_payload = auth._encode_segment(
+        auth.json.dumps(claims, separators=(",", ":")).encode()
+    )
+    with pytest.raises(auth.HTTPException) as exc_info:
+        auth._decode_access_token(f"{header}.{tampered_payload}.{signature}")
+    assert exc_info.value.status_code == 401

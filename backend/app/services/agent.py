@@ -7,9 +7,9 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
 
 from app.core.paths import DATA_DIR
+from app.db.identity import IdentityConnectionPool
 from app.db.session import database_url
 from app.services.tools import tools
 
@@ -246,7 +246,7 @@ def build_agent(model_name: str):
     return workflow.compile(checkpointer=get_checkpointer())
 
 
-_checkpoint_pool: ConnectionPool | None = None
+_checkpoint_pool: IdentityConnectionPool | None = None
 _checkpointer: PostgresSaver | None = None
 _AGENT_CACHE = {}
 
@@ -267,18 +267,19 @@ def _checkpoint_conninfo() -> str:
 def get_checkpointer() -> PostgresSaver:
     global _checkpoint_pool, _checkpointer
     if _checkpointer is None:
-        _checkpoint_pool = ConnectionPool(
+        _checkpoint_pool = IdentityConnectionPool(
             conninfo=_checkpoint_conninfo(),
             min_size=1,
             max_size=5,
+            open=False,
             kwargs={
                 "autocommit": True,
                 "prepare_threshold": 0,
                 "row_factory": dict_row,
             },
         )
+        _checkpoint_pool.open(wait=True)
         _checkpointer = PostgresSaver(_checkpoint_pool)
-        _checkpointer.setup()
     return _checkpointer
 
 

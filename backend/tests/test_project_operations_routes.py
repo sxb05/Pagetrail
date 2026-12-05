@@ -58,6 +58,12 @@ def test_project_operations_authorization_and_dependency_cycle():
     )
     assert login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    current_user_response = client.get(
+        "/api/auth/me?user_id=999999",
+        headers=headers,
+    )
+    assert current_user_response.status_code == 200
+    assert current_user_response.json()["id"] == register.json()["id"]
 
     organization = client.post(
         "/api/organizations",

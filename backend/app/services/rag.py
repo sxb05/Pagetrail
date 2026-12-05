@@ -8,6 +8,7 @@ from functools import lru_cache
 from sqlalchemy import Column, MetaData, String, Table, Text, insert, select
 from pgvector.sqlalchemy import Vector
 # from app.core.paths import UPLOAD_DIR
+from app.db.identity import set_connection_user_id
 from app.db.session import admin_engine, engine, init_db
 from app.db.models import Conversation
 
@@ -68,7 +69,10 @@ def read_pdf(file_path: str) -> str:
 
 
 def add_document_to_vector_store(
-    file_path: str, thread_id: str, original_filename: str | None = None
+    file_path: str,
+    thread_id: str,
+    user_id: int,
+    original_filename: str | None = None,
 ):
     """
     Read a document, split it into chunks, and add it to the vector store.
@@ -111,6 +115,12 @@ def add_document_to_vector_store(
             }
         )
     with engine.begin() as connection:
+        set_connection_user_id(connection, user_id)
+        owner_id = connection.execute(
+            select(Conversation.user_id).where(Conversation.thread_id == thread_id)
+        ).scalar_one_or_none()
+        if owner_id != user_id:
+            raise ValueError("Conversation not found or access denied.")
         connection.execute(insert(rag_documents), rows)
     return {
         "filename": source_name,
@@ -164,7 +174,8 @@ def retrieve_documents(
         .limit(max(1, k))
     )
 
-    with engine.connect() as connection:
+    with engine.begin() as connection:
+        set_connection_user_id(connection, user_id)
         ranked_rows = connection.execute(statement).mappings().all()
 
     if not ranked_rows:
