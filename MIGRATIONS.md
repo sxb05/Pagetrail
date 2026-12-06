@@ -40,11 +40,11 @@ must not run legacy initialization or migrations automatically.
   repository tables.
 - `005_github_repository_sync` adds repository sync state, imported issues,
   pull requests, commits, reviews, and sync-run tables.
-- `006_engineering_assistant_context` adds persisted context fields to
+- `006_assistant_context` adds persisted context fields to
   conversations and structured metadata to chat messages.
 
 The controlled production workflow targets the exact revision
-`006_engineering_assistant_context`. Starting from the reviewed legacy
+`006_assistant_context`. Starting from the reviewed legacy
 baseline, Alembic applies the chain in order. Starting from a known earlier
 revision, it advances only the remaining revisions up to 006.
 
@@ -135,7 +135,7 @@ python -m alembic -c backend/alembic.ini check
 5. Run the manually dispatched **Controlled Database Migrations** workflow
    from `main`, and enter the exact confirmation `APPLY-006`.
 6. The workflow executes
-   `alembic upgrade 006_engineering_assistant_context`, then asserts that
+   `alembic upgrade 006_assistant_context`, then asserts that
    revision 006 is current and runs `alembic check`.
 7. Inspect the Actions result and confirm the reported database host. Only
    after success should the matching application version be deployed.
@@ -152,7 +152,7 @@ $env:PYTHONPATH="backend"
 $env:ALEMBIC_DATABASE_URL="postgresql+psycopg://<migration-user>:<password>@<host>:5432/<database>"
 $env:EXPECTED_DATABASE_HOST="<exact-host>"
 python backend/scripts/verify_migration_target.py
-python -m alembic -c backend/alembic.ini upgrade 006_engineering_assistant_context
+python -m alembic -c backend/alembic.ini upgrade 006_assistant_context
 python -m alembic -c backend/alembic.ini current
 python -m alembic -c backend/alembic.ini check
 ```
