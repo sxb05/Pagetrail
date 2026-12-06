@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str | None = None
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    GOOGLE_CLIENT_ID: str | None = None
+    VITE_GOOGLE_CLIENT_ID: str | None = None
 
     # These integrations are used by individual features, not by the web
     # server's import/startup path. Missing keys should not stop port binding.

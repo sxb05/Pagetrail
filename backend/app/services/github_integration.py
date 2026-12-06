@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import secrets
@@ -252,6 +253,69 @@ def create_installation_access_token(installation_id: int) -> str:
 
     data = response.json()
     token = data.get("token")
+    if not token or not isinstance(token, str):
+        raise GitHubAPIError("GitHub did not return a valid installation token.")
+    return token
+
+
+async def create_installation_access_token_async(
+    installation_id: int,
+    *,
+    timeout_seconds: float,
+) -> str:
+    """Exchange an App JWT for a short-lived token without blocking scan cancellation."""
+    app_jwt = build_github_app_jwt()
+    base_url = settings.GITHUB_API_BASE_URL.rstrip("/")
+    timeout = min(_GITHUB_API_TIMEOUT, timeout_seconds)
+    try:
+        async with asyncio.timeout(timeout):
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"{base_url}/app/installations/{installation_id}/access_tokens",
+                    headers=_github_headers(app_jwt),
+                )
+    except TimeoutError:
+        raise
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "GitHub installation token request failed: %s",
+            type(exc).__name__,
+        )
+        raise GitHubAPIError("GitHub installation token request timed out.") from exc
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "GitHub installation token request failed: %s",
+            type(exc).__name__,
+        )
+        raise GitHubAPIError("Unable to obtain GitHub installation access token.") from exc
+
+    if response.status_code in {401, 404}:
+        raise GitHubAPIError(
+            "GitHub App installation was not found or has been revoked."
+        )
+    if response.status_code == 403:
+        raise GitHubAPIError(
+            "GitHub App does not have permission to create an installation token."
+        )
+    if response.status_code == 429:
+        raise GitHubAPIError(
+            "GitHub rate limit exceeded while creating an installation token."
+        )
+    if response.status_code >= 500:
+        raise GitHubAPIError(
+            "GitHub could not create an installation token due to a server error."
+        )
+    if response.status_code >= 400:
+        logger.warning(
+            "GitHub installation token request returned HTTP %s",
+            response.status_code,
+        )
+        raise GitHubAPIError("GitHub denied installation token generation.")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise GitHubAPIError("GitHub returned an invalid installation token response.") from exc
+    token = data.get("token") if isinstance(data, dict) else None
     if not token or not isinstance(token, str):
         raise GitHubAPIError("GitHub did not return a valid installation token.")
     return token

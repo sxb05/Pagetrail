@@ -3,7 +3,6 @@ import binascii
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -227,7 +226,7 @@ def google_login(
     credential_data: GoogleCredential,
     db: Annotated[Session, Depends(get_db)],
 ) -> TokenResponse:
-    client_id = os.getenv("GOOGLE_CLIENT_ID") or os.getenv("VITE_GOOGLE_CLIENT_ID")
+    client_id = settings.GOOGLE_CLIENT_ID or settings.VITE_GOOGLE_CLIENT_ID
     if not client_id:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

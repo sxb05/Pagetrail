@@ -95,20 +95,25 @@ def _github_get(
     *,
     params: dict[str, Any] | None = None,
     allow_409_empty: bool = False,
+    max_retries: int | None = None,
 ) -> tuple[Any, str | None]:
-    max_retries = max(0, int(settings.GITHUB_SYNC_MAX_RETRIES))
+    retry_count = (
+        max(0, int(settings.GITHUB_SYNC_MAX_RETRIES))
+        if max_retries is None
+        else max(0, int(max_retries))
+    )
     headers = _github_headers(token)
 
-    for attempt in range(max_retries + 1):
+    for attempt in range(retry_count + 1):
         try:
             response = client.get(url, params=params if attempt == 0 or "?" not in url else None, headers=headers)
         except httpx.TimeoutException as exc:
-            if attempt < max_retries:
+            if attempt < retry_count:
                 time.sleep(min(2.0 ** attempt * 0.2, 2.0))
                 continue
             raise GitHubSyncError("GitHub API request timed out.", status_code=504) from exc
         except httpx.HTTPError as exc:
-            if attempt < max_retries:
+            if attempt < retry_count:
                 time.sleep(min(2.0 ** attempt * 0.2, 2.0))
                 continue
             raise GitHubSyncError("Unable to reach GitHub API.", status_code=502) from exc
@@ -123,7 +128,7 @@ def _github_get(
         if status == 403:
             wait = _compute_rate_limit_wait(response)
             if wait is not None:
-                if wait <= _MAX_RATE_LIMIT_SLEEP_SECONDS and attempt < max_retries:
+                if wait <= _MAX_RATE_LIMIT_SLEEP_SECONDS and attempt < retry_count:
                     time.sleep(wait)
                     continue
                 raise GitHubSyncError("GitHub API rate limit exceeded. Please retry later.", status_code=429)
@@ -131,7 +136,7 @@ def _github_get(
 
         if status == 429:
             wait = _compute_rate_limit_wait(response) or (2.0 ** attempt * 0.5)
-            if wait <= _MAX_RATE_LIMIT_SLEEP_SECONDS and attempt < max_retries:
+            if wait <= _MAX_RATE_LIMIT_SLEEP_SECONDS and attempt < retry_count:
                 time.sleep(wait)
                 continue
             raise GitHubSyncError("GitHub API rate limit exceeded. Please retry later.", status_code=429)
@@ -143,7 +148,7 @@ def _github_get(
             raise GitHubSyncError("GitHub rejected the synchronization query parameters.", status_code=422)
 
         if status >= 500:
-            if attempt < max_retries:
+            if attempt < retry_count:
                 time.sleep(min(2.0 ** attempt * 0.2, 2.0))
                 continue
             raise GitHubSyncError(f"GitHub API returned server error HTTP {status}.", status_code=502)

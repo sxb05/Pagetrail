@@ -72,6 +72,16 @@ The existing application provides the knowledge and conversational foundation fo
 
 The primary development direction is an AI agent that coordinates project execution rather than simply answering questions.
 
+### Repository Intelligence MVP
+
+The backend exposes a read-only repository scan for an active GitHub repository already linked to the requested project:
+
+- `POST /api/projects/{project_id}/agent-ops/scans` starts a scan. The JSON body requires `repository_id` and an `idempotency_key`; `llm_consent` defaults to `false`.
+- `GET /api/projects/{project_id}/agent-ops/scans` lists scans visible to project members.
+- `GET /api/projects/{project_id}/agent-ops/scans/{run_id}` returns a project-scoped report.
+
+Scans inspect at most 40 text files, 64 KiB per file and 500 KiB total. The report includes repository and commit metadata, a bounded inventory, validated evidence-backed findings, and approval-required remediation suggestions. Gemini reasoning is used only when consent is explicitly enabled; source excerpts are redacted and bounded before model processing. Scans never execute repository code or write to GitHub.
+
 ### Planned Capabilities
 
 ```mermaid
@@ -543,6 +553,10 @@ ALEMBIC_DATABASE_URL=postgresql+psycopg://<migration-user>:<password>@<host>:543
 # Google Gemini
 GEMINI_API_KEY=<gemini-api-key>
 
+# Google Sign-In (use the same Web OAuth client ID in both variables)
+GOOGLE_CLIENT_ID=<google-oauth-web-client-id>
+VITE_GOOGLE_CLIENT_ID=<same-google-oauth-web-client-id>
+
 # Tavily
 TAVILY_API_KEY=<tavily-api-key>
 
@@ -573,6 +587,10 @@ GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVA
 Configure the GitHub App **Setup URL** (and enable **Redirect on update**) to:
 - Production: `https://pagetrail.onrender.com/github/setup`
 - Local development: `http://localhost:5173/github/setup`
+
+For Google Sign-In locally, authorize the browser origin used to open the app
+in the OAuth Web client settings (for example `http://localhost:8000` when
+served by FastAPI, or `http://localhost:5173` with Vite).
 
 Never commit `.env` or expose server-side secrets in frontend code.
 

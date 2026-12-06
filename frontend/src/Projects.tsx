@@ -15,6 +15,7 @@ import {
   Unlink,
   Users,
 } from "lucide-react";
+import RepositoryHealth from "./agent-ops/RepositoryHealth";
 
 type Organization = { id: number; name: string; slug: string };
 type Project = {
@@ -60,9 +61,9 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
   const [metrics, setMetrics] = useState({ active_projects: 0, total_tasks: 0, completed_tasks: 0, overdue_tasks: 0, blocked_tasks: 0 });
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get("tab") === "integrations" || params.has("github")
-      ? "integrations"
-      : "overview";
+    const requestedTab = params.get("tab");
+    if (requestedTab === "integrations" || params.has("github")) return "integrations";
+    return requestedTab === "agent-ops" ? "agent-ops" : "overview";
   });
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -221,7 +222,7 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
         ) : error ? (
           <div className="operations-state operations-error">{error}</div>
         ) : project ? (
-          <div className="project-workspace">
+          <div className={`project-workspace ${activeTab === "agent-ops" ? "project-workspace--agent-ops" : ""}`}>
             <header className="project-header">
               <div>
                 <p className="operations-kicker">Project workspace</p>
@@ -231,9 +232,9 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
               <button className="operations-primary" onClick={() => setShowCreateTask(true)}><Plus size={16} /> New task</button>
             </header>
             <nav className="project-tabs" aria-label="Project sections">
-              {["overview", "tasks", "milestones", "members", "knowledge", "integrations"].map((tab) => (
+              {["overview", "tasks", "milestones", "members", "knowledge", "integrations", "agent-ops"].map((tab) => (
                 <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
-                  {tab[0].toUpperCase() + tab.slice(1)}
+                  {tab === "agent-ops" ? "Agent Ops" : tab[0].toUpperCase() + tab.slice(1)}
                 </button>
               ))}
             </nav>
@@ -291,6 +292,15 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
               <Integrations
                 project={project}
                 authenticatedFetch={authenticatedFetch}
+              />
+            )}
+            {activeTab === "agent-ops" && (
+              <RepositoryHealth
+                projectId={project.id}
+                projectName={project.name}
+                organizationId={project.organization_id}
+                authenticatedFetch={authenticatedFetch}
+                onOpenIntegrations={() => setActiveTab("integrations")}
               />
             )}
           </div>
