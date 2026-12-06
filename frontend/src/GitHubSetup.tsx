@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, CircleAlert, Link2 } from "lucide-react";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
+import { queryClient } from "./queryClient";
+import { queryKeys } from "./queryKeys";
 
 type CallbackPayload = {
   status?: string;
@@ -16,6 +18,7 @@ type CachedSetupOutcome =
 type Props = {
   authenticatedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   navigate: (path: string) => void;
+  sessionId: string;
 };
 
 const CACHE_PREFIX = "pagetrail_github_setup:";
@@ -38,7 +41,7 @@ function writeCachedOutcome(state: string, outcome: CachedSetupOutcome): void {
   }
 }
 
-export default function GitHubSetup({ authenticatedFetch, navigate }: Props) {
+export default function GitHubSetup({ authenticatedFetch, navigate, sessionId }: Props) {
   const [error, setError] = useState("");
   const startedStateRef = useRef<string | null>(null);
 
@@ -93,6 +96,25 @@ export default function GitHubSetup({ authenticatedFetch, navigate }: Props) {
           return;
         }
 
+        if (data.organization_id) {
+          const invalidations = [
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.githubOrganizationConnections(
+                sessionId,
+                data.organization_id,
+              ),
+            }),
+          ];
+          if (data.project_id) {
+            invalidations.push(
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.githubProjectRepositories(sessionId, data.project_id),
+              }),
+            );
+          }
+          await Promise.all(invalidations);
+        }
+
         const outcomeStatus = data.status === "cancelled" ? "cancelled" : "connected";
         const target = data.project_id
           ? `/projects/${data.project_id}?tab=integrations&github=${outcomeStatus}`
@@ -107,7 +129,7 @@ export default function GitHubSetup({ authenticatedFetch, navigate }: Props) {
     };
 
     void processCallback();
-  }, [authenticatedFetch, navigate]);
+  }, [authenticatedFetch, navigate, sessionId]);
 
   return (
     <main className="login-page">

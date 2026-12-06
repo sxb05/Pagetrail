@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GoogleLogin } from "@react-oauth/google";
 import { AnimatePresence, motion } from "framer-motion";
+import { useQuery } from "@tanstack/react-query";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
 import Aurora from "./Aurora";
 import Landing from "./Landing";
 import Projects from "./Projects";
 import Overview from "./Overview";
 import GitHubSetup from "./GitHubSetup";
+import { ThemeSelector } from "./ThemeContext";
+import { fetchJson, getErrorMessage } from "./apiQuery";
+import { queryClient, queryTimes } from "./queryClient";
+import { queryKeys } from "./queryKeys";
 import {
   ArrowUp,
   ChevronDown,
@@ -310,6 +315,9 @@ function App() {
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
     return !!localStorage.getItem("access_token");
   });
+  const [querySessionId, setQuerySessionId] = useState<string | null>(() =>
+    localStorage.getItem("access_token") ? crypto.randomUUID() : null,
+  );
   const [locationPath, setLocationPath] = useState<string>(() => window.location.pathname);
   const [route, setRoute] = useState<AppRoute>(() => {
     const path = window.location.pathname;
@@ -330,7 +338,6 @@ function App() {
     return localStorage.getItem("username") || "GUEST";
   });
 
-  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState(() => {
@@ -360,6 +367,7 @@ function App() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const logoutInProgressRef = useRef(false);
 
   const toggleSidebar = () => {
     setSidebarOpen((prev) => {
@@ -382,16 +390,115 @@ function App() {
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   }, []);
 
+  const handleLogout = useCallback(() => {
+    if (logoutInProgressRef.current) return;
+    logoutInProgressRef.current = true;
+    queryClient.clear();
+    localStorage.removeItem("access_token");
+    setQuerySessionId(null);
+    setIsLoggedIn(false);
+    navigate("/");
+    setMessages([]);
+    setThreadId(null);
+    setUploadedDocuments([]);
+    setPendingFiles([]);
+    setAccountMenuOpen(false);
+  }, [navigate]);
+
   const enterApp = () => {
     navigate(isLoggedIn ? "/overview" : "/login");
   };
 
-  const authenticatedFetch = useCallback((input: RequestInfo | URL, init: RequestInit = {}) => {
+  const authenticatedFetch = useCallback(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
     const token = localStorage.getItem("access_token");
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    return fetch(input, { ...init, headers });
-  }, []);
+    const response = await fetch(input, { ...init, headers });
+    if (response.status === 401 && token) handleLogout();
+    return response;
+  }, [handleLogout]);
+
+  const conversationsQuery = useQuery({
+    queryKey: queryKeys.conversations(querySessionId ?? "inactive"),
+    queryFn: ({ signal }) =>
+      fetchJson<Conversation[]>(
+        authenticatedFetch,
+        "/api/conversations",
+        signal,
+        "Unable to load conversations.",
+      ),
+    enabled: isLoggedIn && querySessionId !== null,
+    staleTime: queryTimes.conversationList,
+  });
+  const conversations = conversationsQuery.data ?? [];
+  const historyQuery = useQuery({
+    queryKey: queryKeys.conversationHistory(querySessionId ?? "inactive", threadId ?? "none"),
+    queryFn: ({ signal }) =>
+      fetchJson<ChatMessage[]>(
+        authenticatedFetch,
+        `/api/conversations/${threadId}/messages`,
+        signal,
+        "Unable to load conversation history.",
+      ),
+    enabled: isLoggedIn && route === "app" && querySessionId !== null && threadId !== null,
+    staleTime: queryTimes.conversationHistory,
+  });
+  const attachmentsQuery = useQuery({
+    queryKey: queryKeys.conversationAttachments(querySessionId ?? "inactive", threadId ?? "none"),
+    queryFn: ({ signal }) =>
+      fetchJson<UploadedDoc[]>(
+        authenticatedFetch,
+        `/api/conversations/${threadId}/files`,
+        signal,
+        "Unable to load conversation attachments.",
+      ),
+    enabled: isLoggedIn && route === "app" && querySessionId !== null && threadId !== null,
+    staleTime: queryTimes.conversationAttachments,
+  });
+
+  useEffect(() => {
+    if (historyQuery.data !== undefined) setMessages(historyQuery.data);
+  }, [historyQuery.data]);
+
+  useEffect(() => {
+    if (attachmentsQuery.data !== undefined) setUploadedDocuments(attachmentsQuery.data);
+  }, [attachmentsQuery.data]);
+
+  useEffect(() => {
+    if (historyQuery.error) {
+      setError(getErrorMessage(historyQuery.error, "Unable to load conversation history."));
+    } else if (attachmentsQuery.error) {
+      setError(getErrorMessage(attachmentsQuery.error, "Unable to load conversation attachments."));
+    } else if (conversationsQuery.error) {
+      setError(getErrorMessage(conversationsQuery.error, "Unable to load conversations."));
+    }
+  }, [attachmentsQuery.error, conversationsQuery.error, historyQuery.error]);
+
+  useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key !== "access_token") return;
+      queryClient.clear();
+      setMessages([]);
+      setThreadId(null);
+      setUploadedDocuments([]);
+      setPendingFiles([]);
+      logoutInProgressRef.current = !event.newValue;
+      setQuerySessionId(event.newValue ? crypto.randomUUID() : null);
+      setIsLoggedIn(Boolean(event.newValue));
+      setUsername(localStorage.getItem("username") || "GUEST");
+      if (!event.newValue) navigate("/");
+    };
+    window.addEventListener("storage", handleStorageChange);
+    return () => window.removeEventListener("storage", handleStorageChange);
+  }, [navigate]);
+
+  const updateConversations = (update: (items: Conversation[]) => Conversation[]) => {
+    if (!querySessionId) return;
+    queryClient.setQueryData<Conversation[]>(
+      queryKeys.conversations(querySessionId),
+      (current) => update(current ?? []),
+    );
+  };
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -448,6 +555,9 @@ function App() {
     if (!data.access_token) {
       throw new Error("Authentication failed. Please try again.");
     }
+    queryClient.clear();
+    logoutInProgressRef.current = false;
+    setQuerySessionId(crypto.randomUUID());
     localStorage.setItem("access_token", data.access_token);
     localStorage.setItem("username", signedInUsername);
     setUsername(signedInUsername);
@@ -484,18 +594,6 @@ function App() {
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("access_token");
-    setIsLoggedIn(false);
-    navigate("/");
-    setConversations([]);
-    setMessages([]);
-    setThreadId(null);
-    setUploadedDocuments([]);
-    setPendingFiles([]);
-    setAccountMenuOpen(false);
-  };
-
   useEffect(() => {
     const handlePopState = () => {
       const nextPathname = window.location.pathname;
@@ -528,29 +626,12 @@ function App() {
   }, [route]);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
-    const token = localStorage.getItem("access_token");
-    fetch("/api/conversations", {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((response) => {
-        if (response.status === 401) {
-          handleLogout();
-          return [];
-        }
-        return response.ok ? response.json() : [];
-      })
-      .then((data: Conversation[]) => setConversations(data))
-      .catch(() => undefined);
-  }, [isLoggedIn]);
-
-  useEffect(() => {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn || !querySessionId) return;
     const sharedThreadId = new URLSearchParams(window.location.search).get("conversation");
     if (sharedThreadId && conversations.some((conversation) => conversation.thread_id === sharedThreadId)) {
       void selectConversation(sharedThreadId);
     }
-  }, [conversations, isLoggedIn]);
+  }, [conversations, isLoggedIn, querySessionId]);
 
   useEffect(() => {
     if ((route === "app" || route === "overview" || route === "projects" || route === "github-setup") && !isLoggedIn) {
@@ -562,7 +643,7 @@ function App() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
-  async function selectConversation(id: string) {
+  function selectConversation(id: string) {
     setThreadId(id);
     if (window.innerWidth <= 720) {
       closeSidebar();
@@ -570,24 +651,8 @@ function App() {
     setError("");
     setOpenMenuId(null);
     setPendingFiles([]);
-
-    const [msgRes, filesRes] = await Promise.all([
-      authenticatedFetch(`/api/conversations/${id}/messages`),
-      authenticatedFetch(`/api/conversations/${id}/files`),
-    ]);
-
-    if (msgRes.ok) {
-      setMessages(await msgRes.json());
-    } else {
-      setMessages([]);
-    }
-
-    if (filesRes.ok) {
-      const filesData = await filesRes.json();
-      setUploadedDocuments(filesData);
-    } else {
-      setUploadedDocuments([]);
-    }
+    setMessages([]);
+    setUploadedDocuments([]);
   }
 
   async function shareConversation(conversation: Conversation) {
@@ -608,7 +673,17 @@ function App() {
       setError("Unable to delete this conversation.");
       return;
     }
-    setConversations((current) => current.filter((item) => item.thread_id !== conversation.thread_id));
+    updateConversations((current) =>
+      current.filter((item) => item.thread_id !== conversation.thread_id),
+    );
+    if (querySessionId) {
+      queryClient.removeQueries({
+        queryKey: queryKeys.conversationHistory(querySessionId, conversation.thread_id),
+      });
+      queryClient.removeQueries({
+        queryKey: queryKeys.conversationAttachments(querySessionId, conversation.thread_id),
+      });
+    }
     if (threadId === conversation.thread_id) {
       setThreadId(null);
       setMessages([]);
@@ -622,7 +697,10 @@ function App() {
     const response = await authenticatedFetch("/api/conversations", { method: "POST" });
     if (!response.ok) return;
     const conversation: Conversation = await response.json();
-    setConversations((current) => [conversation, ...current]);
+    updateConversations((current) => [
+      conversation,
+      ...current.filter((item) => item.thread_id !== conversation.thread_id),
+    ]);
     setThreadId(conversation.thread_id);
     setMessages([]);
     setUploadedDocuments([]);
@@ -696,7 +774,10 @@ function App() {
       const conversation: Conversation = await response.json();
       activeThread = conversation.thread_id;
       setThreadId(activeThread);
-      setConversations((current) => [conversation, ...current]);
+      updateConversations((current) => [
+        conversation,
+        ...current.filter((item) => item.thread_id !== conversation.thread_id),
+      ]);
     }
 
     setUploadingFiles(true);
@@ -740,6 +821,11 @@ function App() {
         const newlyAdded = successfullyUploaded.filter((d) => !existingSet.has(d.filename));
         return [...prev, ...newlyAdded];
       });
+      if (querySessionId) {
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.conversationAttachments(querySessionId, activeThread),
+        });
+      }
     }
 
     if (failedFileNames.length === 0) {
@@ -761,6 +847,11 @@ function App() {
       );
       if (response.ok) {
         setUploadedDocuments((prev) => prev.filter((d) => d.filename !== filename));
+        if (querySessionId) {
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.conversationAttachments(querySessionId, threadId),
+          });
+        }
       } else {
         setError(`Unable to remove "${filename}".`);
       }
@@ -780,8 +871,17 @@ function App() {
       if (!response.ok) return;
       const conversation: Conversation = await response.json();
       activeThread = conversation.thread_id;
+      if (querySessionId) {
+        queryClient.setQueryData<ChatMessage[]>(
+          queryKeys.conversationHistory(querySessionId, activeThread),
+          [],
+        );
+      }
       setThreadId(activeThread);
-      setConversations((current) => [conversation, ...current]);
+      updateConversations((current) => [
+        conversation,
+        ...current.filter((item) => item.thread_id !== conversation.thread_id),
+      ]);
     }
 
     setError("");
@@ -800,13 +900,18 @@ function App() {
         throw new Error(publicErrorMessage(data.detail, "Something went wrong."));
       }
       setMessages((current) => [...current, data]);
-      setConversations((current) =>
+      updateConversations((current) =>
         current.map((conversation) =>
           conversation.thread_id === activeThread
             ? { ...conversation, name: trimmed.slice(0, 48), updated_at: new Date().toISOString() }
             : conversation,
         ),
       );
+      if (querySessionId) {
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.conversationHistory(querySessionId, activeThread),
+        });
+      }
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Unable to send message.");
     } finally {
@@ -847,19 +952,20 @@ function App() {
   }
 
   if (route === "github-setup") {
-    if (!isLoggedIn) {
+    if (!isLoggedIn || !querySessionId) {
       return <main aria-busy="true">Checking authentication…</main>;
     }
     return (
       <GitHubSetup
         authenticatedFetch={authenticatedFetch}
         navigate={navigate}
+        sessionId={querySessionId}
       />
     );
   }
 
   if (route === "projects") {
-    if (!isLoggedIn) {
+    if (!isLoggedIn || !querySessionId) {
       navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
       return <main aria-busy="true">Checking authentication…</main>;
     }
@@ -869,12 +975,13 @@ function App() {
         authenticatedFetch={authenticatedFetch}
         navigate={navigate}
         username={username}
+        sessionId={querySessionId}
       />
     );
   }
 
   if (route === "overview") {
-    if (!isLoggedIn) {
+    if (!isLoggedIn || !querySessionId) {
       navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
       return <main aria-busy="true">Checking authentication…</main>;
     }
@@ -883,6 +990,7 @@ function App() {
         authenticatedFetch={authenticatedFetch}
         navigate={navigate}
         username={username}
+        sessionId={querySessionId}
         onLogout={handleLogout}
       />
     );
@@ -1038,7 +1146,13 @@ function App() {
               <span className="status-dot" /> {model === "gemini-3.1-flash-lite" ? "Gemini Flash Lite" : "Gemini Flash"} <ChevronDown size={15} />
             </button>
           </div>
-          <div className="topbar-actions"><button className="icon-button" aria-label="Share chat"><MoreHorizontal size={19} /></button><button className="avatar small">{username?.trim() ? username.trim().charAt(0).toUpperCase() : "?"}</button></div>
+          <div className="topbar-actions">
+            <ThemeSelector />
+            <button className="icon-button" aria-label="Share chat"><MoreHorizontal size={19} /></button>
+            <span className="avatar small" aria-hidden="true">
+              {username?.trim() ? username.trim().charAt(0).toUpperCase() : "?"}
+            </span>
+          </div>
         </header>
 
         <section className={`chat-stage ${messages.length ? "chat-stage--active" : ""}`}>

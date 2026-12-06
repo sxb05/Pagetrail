@@ -1,11 +1,37 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111111" />
     <meta name="description" content="Pagetrail helps you explore documents, ask grounded questions, and search the web in one AI workspace." />
     <title>Pagetrail — Your documents, understood</title>
+    <script>
+      (() => {
+        try {
+          const storedPreference = localStorage.getItem("pagetrail-theme");
+          const preference =
+            storedPreference === "light" ||
+            storedPreference === "dark" ||
+            storedPreference === "system"
+              ? storedPreference
+              : "system";
+          const isDark =
+            preference === "dark" ||
+            (preference === "system" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          const theme = isDark ? "dark" : "light";
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+          document.querySelector('meta[name="theme-color"]')?.setAttribute(
+            "content",
+            isDark ? "#11110f" : "#eeece6",
+          );
+        } catch (error) {
+          console.warn("Unable to initialize the saved theme preference.", error);
+        }
+      })();
+    </script>
     <link rel="icon" type="image/png" href="/pagetrail-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />

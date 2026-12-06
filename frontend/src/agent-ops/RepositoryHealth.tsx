@@ -16,12 +16,12 @@ import {
   X,
 } from "lucide-react";
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   createRepositoryScan,
   getRepositoryScan,
@@ -31,6 +31,9 @@ import {
   newIdempotencyKey,
   type AuthenticatedFetch,
 } from "./repositoryHealthApi";
+import { getErrorMessage } from "../apiQuery";
+import { queryClient, queryTimes } from "../queryClient";
+import { queryKeys } from "../queryKeys";
 import type {
   AgentRun,
   EngineeringFinding,
@@ -46,6 +49,7 @@ type Props = {
   projectId: number;
   projectName: string;
   organizationId: number;
+  sessionId: string;
   authenticatedFetch: AuthenticatedFetch;
   onOpenIntegrations: () => void;
 };
@@ -132,60 +136,85 @@ export default function RepositoryHealth({
   projectId,
   projectName,
   organizationId,
+  sessionId,
   authenticatedFetch,
   onOpenIntegrations,
 }: Props) {
   const reducedMotion = useReducedMotion();
-  const [repositories, setRepositories] = useState<LinkedRepository[]>([]);
-  const [connections, setConnections] = useState<GitHubConnection[]>([]);
-  const [runs, setRuns] = useState<AgentRun[]>([]);
+  const repositoriesQuery = useQuery({
+    queryKey: queryKeys.githubProjectRepositories(sessionId, projectId),
+    queryFn: ({ signal }) =>
+      listLinkedRepositories(authenticatedFetch, projectId, signal),
+    staleTime: queryTimes.githubMetadata,
+  });
+  const connectionsQuery = useQuery({
+    queryKey: queryKeys.githubOrganizationConnections(sessionId, organizationId),
+    queryFn: ({ signal }) =>
+      listActiveGitHubConnections(authenticatedFetch, organizationId, signal),
+    staleTime: queryTimes.githubMetadata,
+  });
+  const scansQuery = useQuery({
+    queryKey: queryKeys.repositoryScans(sessionId, projectId),
+    queryFn: ({ signal }) => listRepositoryScans(authenticatedFetch, projectId, signal),
+    staleTime: queryTimes.repositoryScans,
+  });
+  const repositories = repositoriesQuery.data ?? [];
+  const connections = connectionsQuery.data ?? [];
+  const runs = scansQuery.data?.items ?? [];
+  const loading =
+    (!repositoriesQuery.data && repositoriesQuery.isPending) ||
+    (!connectionsQuery.data && connectionsQuery.isPending) ||
+    (!scansQuery.data && scansQuery.isPending);
+  const loadError =
+    repositoriesQuery.error ?? connectionsQuery.error ?? scansQuery.error;
+  const retryWorkspace = () => {
+    void Promise.all([
+      repositoriesQuery.refetch(),
+      connectionsQuery.refetch(),
+      scansQuery.refetch(),
+    ]);
+  };
   const [selectedRepositoryId, setSelectedRepositoryId] = useState<number | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<AgentRun | null>(null);
+  const [requestedRunId, setRequestedRunId] = useState<number | null>(null);
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [loadingRunId, setLoadingRunId] = useState<number | null>(null);
   const [isScanDialogOpen, setIsScanDialogOpen] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
-  const [loadError, setLoadError] = useState("");
   const [scanError, setScanError] = useState("");
   const [scanNotice, setScanNotice] = useState("");
 
-  const loadScans = useCallback(async () => {
-    const response = await listRepositoryScans(authenticatedFetch, projectId);
-    setRuns(response.items);
-    return response.items;
-  }, [authenticatedFetch, projectId]);
+  useEffect(() => {
+    setSelectedRepositoryId((current) =>
+      current && repositories.some((repository) => repository.id === current)
+        ? current
+        : repositories[0]?.id ?? null,
+    );
+  }, [repositories]);
 
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true);
-    setLoadError("");
-    try {
-      const [linked, activeConnections, scanHistory] = await Promise.all([
-        listLinkedRepositories(authenticatedFetch, projectId),
-        listActiveGitHubConnections(authenticatedFetch, organizationId),
-        listRepositoryScans(authenticatedFetch, projectId),
-      ]);
-      setRepositories(linked);
-      setConnections(activeConnections);
-      setRuns(scanHistory.items);
-      setSelectedRepositoryId((current) =>
-        current && linked.some((repository) => repository.id === current)
-          ? current
-          : linked[0]?.id ?? null,
-      );
-    } catch (cause) {
-      setLoadError(
-        cause instanceof Error ? cause.message : "Unable to load repository health.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [authenticatedFetch, organizationId, projectId]);
+  const selectedRunQuery = useQuery({
+    queryKey: queryKeys.repositoryScan(sessionId, projectId, selectedRunId ?? 0),
+    queryFn: ({ signal }) =>
+      getRepositoryScan(
+        authenticatedFetch,
+        projectId,
+        selectedRunId ?? 0,
+        signal,
+      ),
+    enabled: selectedRunId !== null && requestedRunId === selectedRunId,
+    staleTime: queryTimes.repositoryScans,
+  });
 
   useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    if (selectedRunQuery.data && selectedRunQuery.data.id === selectedRunId) {
+      setLoadingRunId(null);
+      setSelectedRunDetail(selectedRunQuery.data);
+    } else if (selectedRunQuery.error && requestedRunId === selectedRunId) {
+      setLoadingRunId(null);
+      setScanError(getErrorMessage(selectedRunQuery.error, "Unable to load the scan report."));
+    }
+  }, [requestedRunId, selectedRunId, selectedRunQuery.data, selectedRunQuery.error]);
 
   const selectedRepository =
     repositories.find((repository) => repository.id === selectedRepositoryId) ?? null;
@@ -204,6 +233,7 @@ export default function RepositoryHealth({
   useEffect(() => {
     if (!selectedRepositoryId) {
       setSelectedRunId(null);
+      setRequestedRunId(null);
       setSelectedRunDetail(null);
       setSelectedFindingId(null);
       return;
@@ -215,6 +245,7 @@ export default function RepositoryHealth({
           repositoryRuns[0]?.id ??
           null,
     );
+    setRequestedRunId(null);
     setSelectedRunDetail(null);
     setSelectedFindingId(null);
   }, [selectedRepositoryId, repositoryRuns]);
@@ -222,6 +253,7 @@ export default function RepositoryHealth({
   const latestRun = repositoryRuns[0] ?? null;
   const selectedRun =
     (selectedRunDetail?.id === selectedRunId ? selectedRunDetail : null) ??
+    (selectedRunQuery.data?.id === selectedRunId ? selectedRunQuery.data : null) ??
     repositoryRuns.find((run) => run.id === selectedRunId) ??
     null;
   const findings = findingsForRun(selectedRun);
@@ -239,31 +271,19 @@ export default function RepositoryHealth({
   const handleRepositoryChange = (repositoryId: number) => {
     setSelectedRepositoryId(repositoryId);
     setSelectedRunId(null);
+    setRequestedRunId(null);
     setSelectedRunDetail(null);
     setSelectedFindingId(null);
     setScanNotice("");
     setScanError("");
   };
 
-  const handleSelectRun = async (run: AgentRun) => {
+  const handleSelectRun = (run: AgentRun) => {
     setSelectedRunId(run.id);
+    setRequestedRunId(run.id);
     setSelectedRunDetail(null);
     setSelectedFindingId(null);
     setLoadingRunId(run.id);
-    try {
-      const detail = await getRepositoryScan(
-        authenticatedFetch,
-        projectId,
-        run.id,
-      );
-      setSelectedRunDetail(detail);
-    } catch (cause) {
-      setScanError(
-        cause instanceof Error ? cause.message : "Unable to load the scan report.",
-      );
-    } finally {
-      setLoadingRunId(null);
-    }
   };
 
   const handleScan = async (llmConsent: boolean) => {
@@ -279,6 +299,7 @@ export default function RepositoryHealth({
       });
       setSelectedRunId(run.id);
       setSelectedRunDetail(run);
+      setRequestedRunId(null);
       setSelectedFindingId(null);
       setScanNotice(
         run.status === "completed"
@@ -286,16 +307,16 @@ export default function RepositoryHealth({
           : `Scan status: ${run.status}.`,
       );
       setIsScanDialogOpen(false);
-      await loadScans();
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.repositoryScans(sessionId, projectId),
+      });
     } catch (cause) {
       setScanError(
         cause instanceof Error ? cause.message : "Repository scan could not be completed.",
       );
-      try {
-        await loadScans();
-      } catch {
-        // Keep the original scan error visible if refreshing history also fails.
-      }
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.repositoryScans(sessionId, projectId),
+      });
     } finally {
       setIsScanning(false);
     }
@@ -337,8 +358,8 @@ export default function RepositoryHealth({
       {loadError && (
         <div className="rh-alert rh-alert--error" role="alert">
           <CircleAlert size={17} />
-          <span>{loadError}</span>
-          <button type="button" onClick={() => void loadWorkspace()}>
+          <span>{getErrorMessage(loadError, "Unable to load repository health.")}</span>
+          <button type="button" onClick={retryWorkspace}>
             Try again
           </button>
         </div>
