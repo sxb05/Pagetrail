@@ -55,7 +55,7 @@ jobs:
           PYTHONPATH: backend
           ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
         run: |
-          alembic -c backend/alembic.ini upgrade 006_engineering_assistant_context
+          alembic -c backend/alembic.ini upgrade 006_assistant_context
 
       - name: Verify exact migration revision and schema
         env:
@@ -65,8 +65,8 @@ jobs:
         run: |
           current_revision="$(alembic -c backend/alembic.ini current)"
           printf '%s\n' "$current_revision"
-          if ! grep -Fq "006_engineering_assistant_context" <<< "$current_revision"; then
-            echo "Expected Alembic revision 006_engineering_assistant_context after migration."
+          if ! grep -Fq "006_assistant_context" <<< "$current_revision"; then
+            echo "Expected Alembic revision 006_assistant_context after migration."
             exit 1
           fi
           alembic -c backend/alembic.ini check
