@@ -66,12 +66,12 @@ def test_preflight_rejects_context_columns_before_revision_006():
 
 def test_preflight_rejects_incomplete_revision_006_schema():
     tables, integration_columns, conversation_columns, _ = valid_schema_state(
-        "006_engineering_assistant_context"
+        "006_assistant_context"
     )
 
     with pytest.raises(RuntimeError, match="schema is incomplete"):
         validate_revision_state(
-            "006_engineering_assistant_context",
+            "006_assistant_context",
             tables,
             integration_columns,
             conversation_columns - {"repository_id"},

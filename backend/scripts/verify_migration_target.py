@@ -62,7 +62,7 @@ REVISION_ORDER = {
     "003_personal_organizations": 3,
     "004_github_integration": 4,
     "005_github_repository_sync": 5,
-    "006_engineering_assistant_context": 6,
+    "006_assistant_context": 6,
 }
 
 ASSISTANT_CONVERSATION_COLUMNS = {
@@ -492,7 +492,7 @@ def main() -> int:
     revision_label = current_revision or "unversioned baseline"
     print(
         f"Migration preflight passed for {url.host}:{url.port or 5432}/{url.database}; "
-        f"schema matches {revision_label} and can advance to 006_engineering_assistant_context."
+        f"schema matches {revision_label} and can advance to 006_assistant_context."
     )
     return 0
 

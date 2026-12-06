@@ -60,7 +60,8 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     script = ScriptDirectory.from_config(config)
 
     heads = script.get_heads()
-    assert heads == ["006_engineering_assistant_context"]
+    assert heads == ["006_assistant_context"]
+    assert all(len(revision.revision) <= 32 for revision in script.walk_revisions())
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints
 

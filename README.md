@@ -665,7 +665,7 @@ database, use the explicit backward-compatible initializer below. It requires
 for the baseline and production procedure.
 
 The engineering-assistant context change adds Alembic revision
-`006_engineering_assistant_context`; apply it through the manually dispatched
+`006_assistant_context`; apply it through the manually dispatched
 **Controlled Database Migrations** workflow on `main` before deploying the
 corresponding application version. The workflow requires the exact confirmation
 `APPLY-006`, performs a read-only revision-aware schema preflight, upgrades to
