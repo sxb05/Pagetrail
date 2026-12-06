@@ -1,6 +1,6 @@
 """Persist assistant context and structured message metadata.
 
-Revision ID: 006_engineering_assistant_context
+Revision ID: 006_assistant_context
 Revises: 005_github_repository_sync
 """
 
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "006_engineering_assistant_context"
+revision = "006_assistant_context"
 down_revision = "005_github_repository_sync"
 branch_labels = None
 depends_on = None
