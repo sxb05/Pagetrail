@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GoogleLogin } from "@react-oauth/google";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useQuery } from "@tanstack/react-query";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
-import Aurora from "./Aurora";
 import Landing from "./Landing";
 import Projects from "./Projects";
 import Overview from "./Overview";
 import GitHubSetup from "./GitHubSetup";
+import Aurora from "./components/Aurora";
+import BranchedMenu from "./components/BranchedMenu";
+import GlideSelect from "./components/GlideSelect";
+import LatticeLoader from "./components/LatticeLoader";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryClient, queryTimes } from "./queryClient";
 import { queryKeys } from "./queryKeys";
 import {
   ArrowUp,
-  ChevronDown,
   Copy,
   FileText,
   FolderKanban,
@@ -32,8 +34,29 @@ import {
   X,
 } from "lucide-react";
 
-type Conversation = { thread_id: string; name: string; updated_at?: string };
-type ChatMessage = { role: "user" | "assistant"; content: string };
+type Conversation = {
+  thread_id: string;
+  name: string;
+  updated_at?: string;
+  context_type?: "personal" | "project" | "repository";
+  project_id?: number | null;
+  repository_id?: number | null;
+  repository_full_name?: string | null;
+};
+type MessageSource = { label: string; url: string };
+type MessageMetadata = {
+  workflow_type?: string;
+  read_only?: boolean;
+  run_id?: number;
+  sources?: MessageSource[];
+};
+type ChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  metadata?: MessageMetadata;
+};
+type AssistantProject = { id: number; name: string };
+type AssistantRepository = { id: number; repository_full_name: string };
 type UploadedDoc = {
   filename: string;
   num_chunks?: number;
@@ -103,9 +126,9 @@ function publicErrorMessage(detail: unknown, fallback: string): string {
 }
 
 const starterPrompts = [
-  { title: "Ask my documents", text: "What are the key points in the documents I uploaded?" },
-  { title: "Find an answer", text: "Search my files and explain the answer with the source." },
-  { title: "Search the web", text: "Look up the latest information about a topic." },
+  { icon: FileText, title: "Ask about uploaded files", text: "What are the key points in the documents I uploaded?" },
+  { icon: MessageSquare, title: "Explore a question", text: "Explain this topic and include useful sources." },
+  { icon: Search, title: "Search the web", text: "Look up the latest information about a topic." },
 ];
 
 function BrandLogo({ size = 20 }: { size?: number }) {
@@ -224,9 +247,13 @@ function AuthPage({
   onGoogleError,
 }: AuthPageProps) {
   const [showPassword, setShowPassword] = useState(false);
+  const reduceMotion = useReducedMotion();
   return (
     <main className="login-page">
-      <Aurora className="auth-aurora" />
+      <Aurora
+        className="auth-aurora"
+        colorStops={["#392cff", "#0878e8", "#00d6a0", "#48ed70", "#392cff"]}
+      />
       <section className="auth-shell" aria-labelledby="login-title">
         <aside className="auth-story">
           <a className="auth-brand" href="/" aria-label="Pagetrail home">
@@ -234,25 +261,21 @@ function AuthPage({
             <span>Pagetrail</span>
           </a>
           <div className="auth-story-copy">
-            <p>AI project operations</p>
-            <h1>Knowledge becomes action.</h1>
-            <span>Projects, documents and team context in one clear workspace.</span>
-          </div>
-          <div className="auth-network" aria-hidden="true">
-            <span className="auth-node auth-node-a">Brief</span>
-            <span className="auth-node auth-node-b">Tasks</span>
-            <span className="auth-node auth-node-c">Notes</span>
+            <p>AI engineering workspace</p>
+            <h1>Engineering work, in clearer view.</h1>
+            <span>Projects, tasks, team notes and document-aware conversations in one workspace.</span>
           </div>
         </aside>
         <div className="login-card">
+          <div className="auth-card-tools"><ThemeSelector /></div>
           <div className="login-heading">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={isRegisterMode ? "register" : "login"}
-                initial={{ opacity: 0, y: 10 }}
+                initial={reduceMotion ? false : { opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+                exit={reduceMotion ? undefined : { opacity: 0, y: -8 }}
+                transition={{ duration: reduceMotion ? 0 : 0.32, ease: [0.22, 1, 0.36, 1] }}
               >
                 <p className="login-eyebrow">{isRegisterMode ? "Start creating" : "Welcome back"}</p>
                 <h1 id="login-title">{isRegisterMode ? "Create your workspace" : "Continue to Pagetrail"}</h1>
@@ -339,6 +362,8 @@ function App() {
   });
 
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [nextChatProjectId, setNextChatProjectId] = useState<number | null>(null);
+  const [nextChatRepositoryId, setNextChatRepositoryId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState(() => {
     if (window.location.pathname === "/app") {
@@ -400,6 +425,8 @@ function App() {
     navigate("/");
     setMessages([]);
     setThreadId(null);
+    setNextChatProjectId(null);
+    setNextChatRepositoryId(null);
     setUploadedDocuments([]);
     setPendingFiles([]);
     setAccountMenuOpen(false);
@@ -431,6 +458,40 @@ function App() {
     staleTime: queryTimes.conversationList,
   });
   const conversations = conversationsQuery.data ?? [];
+  const assistantProjectsQuery = useQuery({
+    queryKey: queryKeys.projectList(querySessionId ?? "inactive"),
+    queryFn: ({ signal }) =>
+      fetchJson<AssistantProject[]>(
+        authenticatedFetch,
+        "/api/projects?limit=200",
+        signal,
+        "Unable to load projects for assistant context.",
+      ),
+    enabled: isLoggedIn && route === "app" && querySessionId !== null,
+    staleTime: queryTimes.projectList,
+  });
+  const assistantRepositoriesQuery = useQuery({
+    queryKey: queryKeys.githubProjectRepositories(
+      querySessionId ?? "inactive",
+      nextChatProjectId ?? 0,
+    ),
+    queryFn: ({ signal }) => {
+      if (nextChatProjectId === null) {
+        throw new Error("Choose a project before loading its repositories.");
+      }
+      return fetchJson<AssistantRepository[]>(
+        authenticatedFetch,
+        `/api/projects/${nextChatProjectId}/integrations/github/repositories`,
+        signal,
+        "Unable to load linked repositories.",
+      );
+    },
+    enabled: isLoggedIn && route === "app" && querySessionId !== null && nextChatProjectId !== null,
+    staleTime: queryTimes.githubMetadata,
+  });
+  const activeConversation = conversations.find(
+    (conversation) => conversation.thread_id === threadId,
+  );
   const historyQuery = useQuery({
     queryKey: queryKeys.conversationHistory(querySessionId ?? "inactive", threadId ?? "none"),
     queryFn: ({ signal }) =>
@@ -480,6 +541,8 @@ function App() {
       queryClient.clear();
       setMessages([]);
       setThreadId(null);
+      setNextChatProjectId(null);
+      setNextChatRepositoryId(null);
       setUploadedDocuments([]);
       setPendingFiles([]);
       logoutInProgressRef.current = !event.newValue;
@@ -498,6 +561,44 @@ function App() {
       queryKeys.conversations(querySessionId),
       (current) => update(current ?? []),
     );
+  };
+
+  const createConversationForScope = async (): Promise<Conversation | null> => {
+    const payload = nextChatRepositoryId !== null && nextChatProjectId !== null
+      ? {
+          context_type: "repository",
+          project_id: nextChatProjectId,
+          repository_id: nextChatRepositoryId,
+        }
+      : nextChatProjectId !== null
+        ? { context_type: "project", project_id: nextChatProjectId }
+        : { context_type: "personal" };
+
+    try {
+      const response = await authenticatedFetch("/api/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(publicErrorMessage(data.detail, "Unable to create a conversation."));
+      }
+
+      const conversation = data as Conversation;
+      updateConversations((current) => [
+        conversation,
+        ...current.filter((item) => item.thread_id !== conversation.thread_id),
+      ]);
+      return conversation;
+    } catch (createError) {
+      setError(
+        createError instanceof Error
+          ? createError.message
+          : "Unable to create a conversation.",
+      );
+      return null;
+    }
   };
 
   const handleAuthSubmit = async (e: FormEvent) => {
@@ -643,6 +744,19 @@ function App() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
+  const activeProject = activeConversation?.project_id
+    ? assistantProjectsQuery.data?.find((project) => project.id === activeConversation.project_id)
+    : undefined;
+  const currentContextLabel = !threadId
+    ? "Not started"
+    : !activeConversation
+      ? "Loading conversation context"
+      : activeConversation.context_type === "repository"
+        ? activeConversation.repository_full_name || "Linked repository"
+        : activeConversation.context_type === "project"
+          ? activeProject?.name || "Project workspace"
+          : "Personal";
+
   function selectConversation(id: string) {
     setThreadId(id);
     if (window.innerWidth <= 720) {
@@ -694,13 +808,8 @@ function App() {
   }
 
   async function newChat() {
-    const response = await authenticatedFetch("/api/conversations", { method: "POST" });
-    if (!response.ok) return;
-    const conversation: Conversation = await response.json();
-    updateConversations((current) => [
-      conversation,
-      ...current.filter((item) => item.thread_id !== conversation.thread_id),
-    ]);
+    const conversation = await createConversationForScope();
+    if (!conversation) return;
     setThreadId(conversation.thread_id);
     setMessages([]);
     setUploadedDocuments([]);
@@ -766,18 +875,10 @@ function App() {
 
     let activeThread = threadId;
     if (!activeThread) {
-      const response = await authenticatedFetch("/api/conversations", { method: "POST" });
-      if (!response.ok) {
-        setError("Could not create conversation for upload.");
-        return;
-      }
-      const conversation: Conversation = await response.json();
+      const conversation = await createConversationForScope();
+      if (!conversation) return;
       activeThread = conversation.thread_id;
       setThreadId(activeThread);
-      updateConversations((current) => [
-        conversation,
-        ...current.filter((item) => item.thread_id !== conversation.thread_id),
-      ]);
     }
 
     setUploadingFiles(true);
@@ -867,9 +968,8 @@ function App() {
 
     let activeThread = threadId;
     if (!activeThread) {
-      const response = await authenticatedFetch("/api/conversations", { method: "POST" });
-      if (!response.ok) return;
-      const conversation: Conversation = await response.json();
+      const conversation = await createConversationForScope();
+      if (!conversation) return;
       activeThread = conversation.thread_id;
       if (querySessionId) {
         queryClient.setQueryData<ChatMessage[]>(
@@ -878,10 +978,6 @@ function App() {
         );
       }
       setThreadId(activeThread);
-      updateConversations((current) => [
-        conversation,
-        ...current.filter((item) => item.thread_id !== conversation.thread_id),
-      ]);
     }
 
     setError("");
@@ -1036,17 +1132,21 @@ function App() {
               <PanelLeftClose size={18} />
             </button>
           </div>
-          <nav className="workspace-navigation" aria-label="Workspace navigation">
-            <button onClick={() => navigate("/overview")}>
-              <LayoutDashboard size={16} /> Overview
-            </button>
-            <button onClick={() => navigate("/projects")}>
-              <FolderKanban size={16} /> Projects
-            </button>
-            <button onClick={() => navigate("/app")}>
-              <MessageSquare size={16} /> AI Assistant
-            </button>
-          </nav>
+          <BranchedMenu
+            className="workspace-navigation"
+            items={[
+              {
+                label: "Workspace",
+                children: [
+                  { value: "overview", label: "Overview", icon: <LayoutDashboard aria-hidden="true" /> },
+                  { value: "projects", label: "Projects", icon: <FolderKanban aria-hidden="true" /> },
+                  { value: "assistant", label: "AI Assistant", icon: <MessageSquare aria-hidden="true" /> },
+                ],
+              },
+            ]}
+            activeValue={route === "app" ? "assistant" : route}
+            onSelect={(value) => navigate(value === "assistant" ? "/app" : `/${value}`)}
+          />
           <button className="new-chat" onClick={newChat}>
             <Plus size={17} /> New chat <span className="shortcut">Ctrl K</span>
           </button>
@@ -1142,9 +1242,19 @@ function App() {
             >
               {sidebarOpen ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
             </button>
-            <button className="model-picker" onClick={() => setModel(model === "gemini-3.1-flash-lite" ? "gemini-2.5-flash" : "gemini-3.1-flash-lite")}>
-              <span className="status-dot" /> {model === "gemini-3.1-flash-lite" ? "Gemini Flash Lite" : "Gemini Flash"} <ChevronDown size={15} />
-            </button>
+            <GlideSelect
+              className="model-picker-control"
+              ariaLabel="Assistant model"
+              prefix={<span className="status-dot" aria-hidden="true" />}
+              value={model}
+              options={[
+                { value: "gemini-3.1-flash-lite", label: "Gemini Flash Lite" },
+                { value: "gemini-2.5-flash", label: "Gemini Flash" },
+              ]}
+              onChange={setModel}
+              size="sm"
+              menuWidth={190}
+            />
           </div>
           <div className="topbar-actions">
             <ThemeSelector />
@@ -1156,18 +1266,93 @@ function App() {
         </header>
 
         <section className={`chat-stage ${messages.length ? "chat-stage--active" : ""}`}>
+          <div className="assistant-context-bar">
+            <div className="assistant-current-context">
+              <span>Current chat</span>
+              <strong>{currentContextLabel}</strong>
+            </div>
+            <div className="assistant-next-context">
+              <span className="assistant-context-label">New chat context</span>
+              <GlideSelect
+                className="assistant-scope-select"
+                ariaLabel="New chat project context"
+                value={nextChatProjectId === null ? "personal" : String(nextChatProjectId)}
+                options={[
+                  { value: "personal", label: "Personal context" },
+                  ...(assistantProjectsQuery.data ?? []).map((project) => ({
+                    value: String(project.id),
+                    label: project.name,
+                  })),
+                ]}
+                onChange={(value) => {
+                  setNextChatProjectId(value === "personal" ? null : Number(value));
+                  setNextChatRepositoryId(null);
+                }}
+                size="sm"
+                menuWidth={240}
+                placeholder="Personal context"
+              />
+              {nextChatProjectId !== null && (
+                <GlideSelect
+                  className="assistant-scope-select"
+                  ariaLabel="Repository for new chats"
+                  value={nextChatRepositoryId === null ? "project-only" : String(nextChatRepositoryId)}
+                  options={[
+                    { value: "project-only", label: "Project only" },
+                    ...(assistantRepositoriesQuery.data ?? []).map((repository) => ({
+                      value: String(repository.id),
+                      label: repository.repository_full_name,
+                    })),
+                  ]}
+                  disabled={assistantRepositoriesQuery.isLoading}
+                  onChange={(value) => {
+                    setNextChatRepositoryId(value === "project-only" ? null : Number(value));
+                  }}
+                  size="sm"
+                  menuWidth={240}
+                  placeholder="Project only"
+                />
+              )}
+              <small>Applies to the next conversation.</small>
+            </div>
+            {assistantProjectsQuery.error && (
+              <span className="assistant-context-error" role="status">
+                {getErrorMessage(assistantProjectsQuery.error, "Unable to load projects.")}
+              </span>
+            )}
+            {assistantRepositoriesQuery.error && (
+              <span className="assistant-context-error" role="status">
+                {getErrorMessage(assistantRepositoriesQuery.error, "Unable to load repositories.")}
+              </span>
+            )}
+          </div>
           {messages.length === 0 ? (
             <div className="welcome">
-              <div className="welcome-orb"><FileText size={29} /></div>
-              <p className="welcome-eyebrow">Your documents, connected</p>
-              <h1>What would you like to find?</h1>
-              <p>Ask your files, search the web, and keep a clear trail back to the source.</p>
-              <div className="prompt-grid">{starterPrompts.map((prompt) => <button key={prompt.title} className="prompt-card" onClick={() => setInput(prompt.text)}><span>{prompt.title}</span><small>{prompt.text}</small><ArrowUp size={15} /></button>)}</div>
+              <div className="welcome-orb"><BrandLogo size={24} /></div>
+              <p className="welcome-eyebrow">Pagetrail assistant</p>
+              <h1>Start with a question or file.</h1>
+              <p>Ask about documents uploaded to a conversation. Web search may be available depending on workspace configuration.</p>
+              <p className="welcome-attachment-hint"><Paperclip size={14} aria-hidden="true" /> Add a PDF, DOCX, TXT, or Markdown file from the composer below.</p>
+              <div className="prompt-grid">
+                {starterPrompts.map(({ icon: Icon, title, text }) => (
+                  <button key={title} className="prompt-card" onClick={() => setInput(text)}>
+                    <Icon size={16} aria-hidden="true" />
+                    <span>{title}</span>
+                    <small>{text}</small>
+                    <ArrowUp size={15} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="message-list">
               {messages.map((message, index) => <Message key={`${message.role}-${index}`} message={message} />)}
-              {loading && <div className="message-row assistant"><div className="assistant-avatar"><BrandLogo size={15} /></div><div className="typing"><i /><i /><i /></div></div>}
+              {loading && (
+                <div className="message-row assistant">
+                  <div className="assistant-avatar"><BrandLogo size={15} /></div>
+                  <LatticeLoader label="Pagetrail is thinking" />
+                </div>
+              )}
               <div ref={bottomRef} />
             </div>
           )}
@@ -1316,12 +1501,43 @@ function App() {
 
 function Message({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
+  const workflowLabel = message.metadata?.workflow_type === "code_review"
+    ? "Code review"
+    : message.metadata?.workflow_type === "ci_investigation"
+      ? "CI investigation"
+      : message.metadata?.workflow_type === "issue_triage"
+        ? "Issue triage"
+        : null;
+  const sources = (message.metadata?.sources ?? []).filter((source) => {
+    try {
+      const url = new URL(source.url);
+      return url.protocol === "https:" && url.hostname === "github.com";
+    } catch {
+      return false;
+    }
+  });
+
   return (
     <div className={`message-row ${isUser ? "user" : "assistant"}`}>
       {isUser ? <div className="avatar message-avatar">s</div> : <div className="assistant-avatar"><BrandLogo size={15} /></div>}
       <div className="message-content">
         <div className="message-role">{isUser ? "You" : "Pagetrail"}</div>
         {isUser ? <div className="message-text">{message.content}</div> : <AssistantText content={message.content} />}
+        {!isUser && workflowLabel && (
+          <div className="assistant-evidence">
+            <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
+            {sources.map((source) => (
+              <a
+                key={`${source.label}-${source.url}`}
+                href={source.url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {source.label}
+              </a>
+            ))}
+          </div>
+        )}
         {!isUser && (
           <div className="message-actions">
             <button aria-label="Copy response"><Copy size={14} /></button>

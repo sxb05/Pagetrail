@@ -588,6 +588,18 @@ Configure the GitHub App **Setup URL** (and enable **Redirect on update**) to:
 - Production: `https://pagetrail.onrender.com/github/setup`
 - Local development: `http://localhost:5173/github/setup`
 
+For the assistant's read-only GitHub workflows, grant the GitHub App
+**Pull requests: Read** for code review, **Issues: Read** for issue triage, and
+**Actions: Read** for CI investigation. CI investigation may be unavailable
+until the Actions permission is granted and the installation is updated. These
+workflows do not write to GitHub.
+
+Choose a project or linked repository for a new assistant conversation when
+you want project context or GitHub workflows. Project context currently
+includes authorized task, milestone, and meeting-note information plus project
+document metadata; uploaded project-document contents are not retrieved by the
+assistant. Uploaded conversation files remain scoped to their conversation.
+
 For Google Sign-In locally, authorize the browser origin used to open the app
 in the OAuth Web client settings (for example `http://localhost:8000` when
 served by FastAPI, or `http://localhost:5173` with Vite).
@@ -651,6 +663,11 @@ Alembic is the schema migration authority. For a local PostgreSQL development
 database, use the explicit backward-compatible initializer below. It requires
 `ALEMBIC_DATABASE_URL` and refuses remote database hosts. See `MIGRATIONS.md`
 for the baseline and production procedure.
+
+The engineering-assistant context change adds Alembic revision
+`006_engineering_assistant_context`; apply it through the documented migration
+workflow before deploying the corresponding application version. Application
+startup does not apply migrations.
 
 **Windows PowerShell:**
 

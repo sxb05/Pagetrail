@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
+import GlideSelect from "./components/GlideSelect";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -91,20 +92,22 @@ export function ThemeSelector() {
   const Icon = preference === "system" ? Monitor : preference === "light" ? Sun : Moon;
 
   return (
-    <label className="theme-selector">
+    <div className="theme-selector">
       <Icon size={15} aria-hidden="true" />
-      <select
-        aria-label="Color theme"
+      <GlideSelect
+        ariaLabel="Color theme"
         value={preference}
-        onChange={(event) => {
-          const value = event.currentTarget.value;
+        options={[
+          { value: "system", label: "System" },
+          { value: "light", label: "Light" },
+          { value: "dark", label: "Dark" },
+        ]}
+        onChange={(value) => {
           if (isThemePreference(value)) setPreference(value);
         }}
-      >
-        <option value="system">System</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-    </label>
+        size="sm"
+        menuWidth={130}
+      />
+    </div>
   );
 }

@@ -15,8 +15,6 @@ from app.db.models import (
     AgentEvent,
     AgentRun,
     AgentRunStatus,
-    IntegrationConnection,
-    IntegrationProvider,
     IntegrationRepository,
     Project,
     User,
@@ -26,11 +24,8 @@ from app.schemas.repository_intelligence import (
     AgentRunResponse,
     RepositoryScanRequest,
 )
-from app.services.github_integration import (
-    GitHubAPIError,
-    GitHubConfigurationError,
-    extract_installation_id,
-)
+from app.services.engineering_context import authorize_project_repository
+from app.services.github_integration import GitHubAPIError, GitHubConfigurationError
 from app.services.github_sync import GitHubSyncError
 from app.services.project_operations import get_project, require_project_member
 from app.services.repository_analysis import analyze_repository_async
@@ -74,35 +69,13 @@ def _authorized_repository(
     repository_id: int,
     user: User,
 ) -> tuple[Project, IntegrationRepository, int]:
-    project = get_project(db, project_id, user)
-    require_project_member(db, project_id, user)
-    repository = (
-        db.query(IntegrationRepository)
-        .filter_by(
-            id=repository_id,
-            project_id=project_id,
-            is_active=True,
-        )
-        .first()
+    authorized = authorize_project_repository(
+        db,
+        project_id=project_id,
+        repository_id=repository_id,
+        user=user,
     )
-    if repository is None:
-        raise HTTPException(status_code=404, detail="Repository association not found.")
-
-    connection = db.get(IntegrationConnection, repository.integration_connection_id)
-    if (
-        connection is None
-        or connection.provider != IntegrationProvider.GITHUB.value
-        or connection.organization_id != project.organization_id
-    ):
-        raise HTTPException(status_code=404, detail="GitHub integration not found.")
-    if connection.connection_status != "active":
-        raise HTTPException(status_code=409, detail="GitHub integration is disconnected.")
-
-    try:
-        installation_id = extract_installation_id(connection)
-    except HTTPException as exc:
-        raise HTTPException(status_code=502, detail="Stored GitHub connection is invalid.") from exc
-    return project, repository, installation_id
+    return authorized.project, authorized.repository, authorized.installation_id
 
 
 def _event(

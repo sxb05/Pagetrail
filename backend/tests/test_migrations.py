@@ -40,6 +40,13 @@ def test_all_sqlalchemy_application_tables_are_registered():
         "audit_logs",
     }
     assert expected.issubset(set(Base.metadata.tables))
+    assert {
+        "context_type",
+        "project_id",
+        "repository_id",
+        "repository_full_name",
+    }.issubset(Base.metadata.tables["conversations"].columns.keys())
+    assert "metadata" in Base.metadata.tables["chat_messages"].columns
     task_table = Base.metadata.tables["tasks"]
     assert any(
         constraint.name == "uq_tasks_id_project"
@@ -53,7 +60,7 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     script = ScriptDirectory.from_config(config)
 
     heads = script.get_heads()
-    assert heads == ["005_github_repository_sync"]
+    assert heads == ["006_engineering_assistant_context"]
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints
 
