@@ -1,5 +1,3 @@
-import os
-
 from langchain_core.messages import SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -8,16 +6,14 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
+from app.core.config import settings
 from app.core.paths import DATA_DIR
 from app.db.identity import IdentityConnectionPool
 from app.db.session import database_url
+from app.services.model_config import DEFAULT_MODEL
 from app.services.tools import tools
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-
 DATA_DIR.mkdir(exist_ok=True)
-
-DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 ALLOWED_MODELS = ["gemini-3.8", "gemini-3.5", "gemini-2.5-flash", "gemini-3.1-flash-lite"]
 
@@ -38,13 +34,16 @@ def normalize_model_name(model_name: str) -> str:
 
 def build_agent(model_name: str):
     selected_model = normalize_model_name(model_name)
+    api_key = settings.GEMINI_API_KEY
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is required for the assistant.")
 
     llm = ChatGoogleGenerativeAI(
-            model=selected_model,
-            google_api_key=GEMINI_API_KEY,
-            temperature=0.2,
-            max_retries=3,
-        )
+        model=selected_model,
+        google_api_key=api_key,
+        temperature=0.2,
+        max_retries=3,
+    )
     SYSTEM_PROMPT = """You are a highly capable general-purpose AI assistant.
 
     Your goal is to help the user solve problems, understand concepts, make informed decisions, create content, write and debug code, analyze information, and complete tasks accurately and efficiently.

@@ -1777,9 +1777,14 @@ button {
 }
 /* Project Operations workspace */
 .operations-shell {
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100svh;
+  min-height: 0;
   width: 100%;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
   color: #f7f4fb;
   background:
     radial-gradient(circle at 82% 8%, rgba(126, 91, 168, 0.16), transparent 24rem),
@@ -1870,9 +1875,14 @@ button {
 .operations-empty-card p { margin:0 0 18px; }
 .operations-error { color:#ffc1c1; border:1px solid rgba(255,120,120,.25); background:rgba(110,31,31,.18); border-radius:10px; padding:12px 14px; margin:12px 0; }
 
-.project-tabs { display:flex; gap:4px; border-bottom:1px solid rgba(255,255,255,.08); margin-bottom:18px; overflow-x:auto; }
-.project-tabs button { background:transparent; color:#938a9d; padding:12px 14px; border-bottom:2px solid transparent; }
+.project-tabs { display:flex; gap:4px; border-bottom:1px solid rgba(255,255,255,.08); margin-bottom:18px; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; scrollbar-width:thin; scrollbar-color:rgba(255,255,255,.2) transparent; }
+.project-tabs button { flex:0 0 auto; min-height:44px; white-space:nowrap; background:transparent; color:#938a9d; padding:12px 14px; border-bottom:2px solid transparent; transition:color 160ms ease, background-color 160ms ease, border-color 160ms ease; }
 .project-tabs button.active { color:#fff; border-color:#d29d70; }
+.project-tabs button:active { background:rgba(210,157,112,.12); }
+.project-tabs button:focus-visible { outline:2px solid #d29d70; outline-offset:-3px; }
+@media (prefers-reduced-motion: reduce) {
+  .project-tabs button { transition-duration: 0.01ms; }
+}
 .project-overview { display:grid; gap:12px; }
 .progress-card { display:flex; align-items:center; gap:18px; padding:22px; }
 .progress-ring { --progress:0%; width:92px; height:92px; border-radius:50%; display:grid; place-items:center; background:radial-gradient(circle closest-side,#16121d 78%,transparent 79%), conic-gradient(#d29d70 var(--progress),#30283a 0); }

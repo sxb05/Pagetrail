@@ -1,12 +1,13 @@
 import json
 import math
-import os
 from pathlib import Path
 from typing import List
 from uuid import uuid4
 from functools import lru_cache
 from sqlalchemy import Column, MetaData, String, Table, Text, insert, select
 from pgvector.sqlalchemy import Vector
+
+from app.core.config import settings
 # from app.core.paths import UPLOAD_DIR
 from app.db.identity import set_connection_user_id
 from app.db.session import admin_engine, engine, init_db
@@ -16,13 +17,17 @@ from app.db.models import Conversation
 
 @lru_cache(maxsize=1)
 def _get_embeddings():
+    api_key = settings.GEMINI_API_KEY
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is required for document embeddings.")
+
     # Import the Google integration only when ingestion or retrieval needs it.
     from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
-    if not os.getenv("GEMINI_API_KEY"):
-        raise RuntimeError("GEMINI_API_KEY is required for document embeddings.")
-
-    return GoogleGenerativeAIEmbeddings(model="gemini-embedding-001")
+    return GoogleGenerativeAIEmbeddings(
+        model="gemini-embedding-001",
+        google_api_key=api_key,
+    )
 
 EMBEDDING_DIM = 3072
 
