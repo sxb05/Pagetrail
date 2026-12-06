@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   CalendarDays,
@@ -16,6 +17,10 @@ import {
   Users,
 } from "lucide-react";
 import RepositoryHealth from "./agent-ops/RepositoryHealth";
+import { ThemeSelector } from "./ThemeContext";
+import { fetchJson, getErrorMessage } from "./apiQuery";
+import { queryClient, queryTimes } from "./queryClient";
+import { queryKeys } from "./queryKeys";
 
 type Organization = { id: number; name: string; slug: string };
 type Project = {
@@ -48,17 +53,115 @@ type Props = {
   authenticatedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   navigate: (path: string) => void;
   username: string;
+  sessionId: string;
 };
 
-export default function Projects({ authenticatedFetch, navigate, username }: Props) {
+export default function Projects({ authenticatedFetch, navigate, username, sessionId }: Props) {
   const pathParts = window.location.pathname.split("/").filter(Boolean);
   const projectId = pathParts[1] ? Number(pathParts[1]) : null;
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState<Project | null>(null);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [milestones, setMilestones] = useState<Milestone[]>([]);
-  const [metrics, setMetrics] = useState({ active_projects: 0, total_tasks: 0, completed_tasks: 0, overdue_tasks: 0, blocked_tasks: 0 });
+  const projectIdValue = projectId || 0;
+  const isProjectRoute = Boolean(projectId);
+  const organizationsQuery = useQuery({
+    queryKey: queryKeys.organizations(sessionId),
+    queryFn: ({ signal }) =>
+      fetchJson<Organization[]>(
+        authenticatedFetch,
+        "/api/organizations",
+        signal,
+        "Unable to load organizations.",
+      ),
+    enabled: !isProjectRoute,
+    staleTime: queryTimes.projectList,
+  });
+  const projectsQuery = useQuery({
+    queryKey: queryKeys.projectList(sessionId),
+    queryFn: ({ signal }) =>
+      fetchJson<Project[]>(
+        authenticatedFetch,
+        "/api/projects",
+        signal,
+        "Unable to load projects.",
+      ),
+    enabled: !isProjectRoute,
+    staleTime: queryTimes.projectList,
+  });
+  const metricsQuery = useQuery({
+    queryKey: queryKeys.overviewMetrics(sessionId),
+    queryFn: ({ signal }) =>
+      fetchJson<{
+        active_projects: number;
+        total_tasks: number;
+        completed_tasks: number;
+        overdue_tasks: number;
+        blocked_tasks: number;
+      }>(
+        authenticatedFetch,
+        "/api/projects/overview/metrics",
+        signal,
+        "Unable to load project metrics.",
+      ),
+    enabled: !isProjectRoute,
+    staleTime: queryTimes.overviewMetrics,
+  });
+  const projectQuery = useQuery({
+    queryKey: queryKeys.projectDetail(sessionId, projectIdValue),
+    queryFn: ({ signal }) =>
+      fetchJson<Project>(
+        authenticatedFetch,
+        `/api/projects/${projectIdValue}`,
+        signal,
+        "Project not found or access denied.",
+      ),
+    enabled: isProjectRoute,
+    staleTime: queryTimes.projectDetails,
+  });
+  const tasksQuery = useQuery({
+    queryKey: queryKeys.projectTasks(sessionId, projectIdValue),
+    queryFn: ({ signal }) =>
+      fetchJson<Task[]>(
+        authenticatedFetch,
+        `/api/projects/${projectIdValue}/tasks`,
+        signal,
+        "Unable to load project tasks.",
+      ),
+    enabled: isProjectRoute,
+    staleTime: queryTimes.tasks,
+  });
+  const milestonesQuery = useQuery({
+    queryKey: queryKeys.projectMilestones(sessionId, projectIdValue),
+    queryFn: ({ signal }) =>
+      fetchJson<Milestone[]>(
+        authenticatedFetch,
+        `/api/projects/${projectIdValue}/milestones`,
+        signal,
+        "Unable to load project milestones.",
+      ),
+    enabled: isProjectRoute,
+    staleTime: queryTimes.milestones,
+  });
+  const organizations = organizationsQuery.data ?? [];
+  const projects = projectsQuery.data ?? [];
+  const project = projectQuery.data ?? null;
+  const tasks = tasksQuery.data ?? [];
+  const milestones = milestonesQuery.data ?? [];
+  const metrics = metricsQuery.data ?? {
+    active_projects: 0,
+    total_tasks: 0,
+    completed_tasks: 0,
+    overdue_tasks: 0,
+    blocked_tasks: 0,
+  };
+  const activeLoadError = isProjectRoute
+    ? projectQuery.error ?? tasksQuery.error ?? milestonesQuery.error
+    : organizationsQuery.error ?? projectsQuery.error ?? metricsQuery.error;
+  const loading = isProjectRoute
+    ? (!projectQuery.data && projectQuery.isPending) ||
+      (!tasksQuery.data && tasksQuery.isPending) ||
+      (!milestonesQuery.data && milestonesQuery.isPending)
+    : !projectsQuery.data && projectsQuery.isPending;
+  const isRefreshing = isProjectRoute
+    ? projectQuery.isFetching || tasksQuery.isFetching || milestonesQuery.isFetching
+    : organizationsQuery.isFetching || projectsQuery.isFetching || metricsQuery.isFetching;
   const [activeTab, setActiveTab] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const requestedTab = params.get("tab");
@@ -66,57 +169,12 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
     return requestedTab === "agent-ops" ? "agent-ops" : "overview";
   });
   const [search, setSearch] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [errorState, setError] = useState("");
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [showCreateTask, setShowCreateTask] = useState(false);
-
-  useEffect(() => {
-    const load = async () => {
-      setLoading(true);
-      setError("");
-      try {
-        const [orgRes, projectRes, metricsRes] = await Promise.all([
-          authenticatedFetch("/api/organizations"),
-          authenticatedFetch("/api/projects"),
-          authenticatedFetch("/api/projects/overview/metrics"),
-        ]);
-        if (!orgRes.ok || !projectRes.ok) throw new Error("Unable to load project workspace.");
-        setOrganizations(await orgRes.json());
-        setProjects(await projectRes.json());
-        if (metricsRes.ok) setMetrics(await metricsRes.json());
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Unable to load projects.");
-      } finally {
-        setLoading(false);
-      }
-    };
-    void load();
-  }, [authenticatedFetch]);
-
-  useEffect(() => {
-    if (!projectId) return;
-    const loadProject = async () => {
-      setLoading(true);
-      setError("");
-      try {
-        const [projectRes, tasksRes, milestonesRes] = await Promise.all([
-          authenticatedFetch(`/api/projects/${projectId}`),
-          authenticatedFetch(`/api/projects/${projectId}/tasks`),
-          authenticatedFetch(`/api/projects/${projectId}/milestones`),
-        ]);
-        if (!projectRes.ok) throw new Error("Project not found or access denied.");
-        setProject(await projectRes.json());
-        setTasks(tasksRes.ok ? await tasksRes.json() : []);
-        setMilestones(milestonesRes.ok ? await milestonesRes.json() : []);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Unable to load project.");
-      } finally {
-        setLoading(false);
-      }
-    };
-    void loadProject();
-  }, [projectId, authenticatedFetch]);
+  const visibleError = errorState || (
+    activeLoadError ? getErrorMessage(activeLoadError, "Unable to load workspace data.") : ""
+  );
 
   const createOrganization = async (name: string) => {
     const response = await authenticatedFetch("/api/organizations", {
@@ -125,7 +183,11 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
       body: JSON.stringify({ name }),
     });
     if (!response.ok) throw new Error("Unable to create organization.");
-    return response.json() as Promise<Organization>;
+    const organization = (await response.json()) as Organization;
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.organizations(sessionId),
+    });
+    return organization;
   };
 
   const handleCreateProject = async (event: FormEvent<HTMLFormElement>) => {
@@ -139,7 +201,6 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
       try {
         const organization = await createOrganization(name);
         organizationId = organization.id;
-        setOrganizations((current) => [...current, organization]);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Unable to create organization.");
         return;
@@ -159,8 +220,13 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
       setError("Unable to create project.");
       return;
     }
-    const created = await response.json();
-    setProjects((current) => [created, ...current]);
+    await response.json();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.projectList(sessionId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.overviewMetrics(sessionId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.overviewDetails(sessionId) }),
+    ]);
+    setError("");
     setShowCreateProject(false);
   };
 
@@ -184,12 +250,18 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
       setError("Unable to create task.");
       return;
     }
-    const createdTask = await response.json();
-    setTasks((current) => [createdTask, ...current]);
+    await response.json();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.projectTasks(sessionId, projectId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.overviewMetrics(sessionId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.overviewDetails(sessionId) }),
+    ]);
+    setError("");
     setShowCreateTask(false);
   };
 
   const updateTaskStatus = async (taskId: number, status: string) => {
+    if (!projectId) return;
     const response = await authenticatedFetch(`/api/tasks/${taskId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -199,8 +271,13 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
       setError("Unable to update task.");
       return;
     }
-    const updated = await response.json();
-    setTasks((current) => current.map((task) => task.id === taskId ? updated : task));
+    await response.json();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.projectTasks(sessionId, projectId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.overviewMetrics(sessionId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.overviewDetails(sessionId) }),
+    ]);
+    setError("");
   };
 
   const visibleProjects = projects.filter((item) =>
@@ -215,14 +292,35 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
       <main className="operations-shell">
         <header className="operations-topbar">
           <button className="operations-back" onClick={() => navigate("/projects")}><ArrowLeft size={16} /> Projects</button>
-          <span className="operations-user">{username}</span>
+          <div className="operations-topbar-actions">
+            {isRefreshing && <span className="query-refresh-status" role="status">Updating…</span>}
+            <ThemeSelector />
+            <span className="operations-user">{username}</span>
+          </div>
         </header>
         {loading ? (
           <div className="operations-state">Loading project…</div>
-        ) : error ? (
-          <div className="operations-state operations-error">{error}</div>
+        ) : !project && visibleError ? (
+          <div className="operations-state operations-error" role="alert">
+            <span>{visibleError}</span>
+            <button type="button" onClick={() => void Promise.all([
+              projectQuery.refetch(),
+              tasksQuery.refetch(),
+              milestonesQuery.refetch(),
+            ])}>Retry</button>
+          </div>
         ) : project ? (
           <div className={`project-workspace ${activeTab === "agent-ops" ? "project-workspace--agent-ops" : ""}`}>
+            {visibleError && (
+              <div className="operations-error" role="alert">
+                <span>{visibleError}</span>
+                <button type="button" onClick={() => void Promise.all([
+                  projectQuery.refetch(),
+                  tasksQuery.refetch(),
+                  milestonesQuery.refetch(),
+                ])}>Retry</button>
+              </div>
+            )}
             <header className="project-header">
               <div>
                 <p className="operations-kicker">Project workspace</p>
@@ -286,11 +384,12 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
                 ))}
               </section>
             )}
-            {activeTab === "members" && <Members projectId={project.id} authenticatedFetch={authenticatedFetch} />}
-            {activeTab === "knowledge" && <Knowledge projectId={project.id} authenticatedFetch={authenticatedFetch} />}
+            {activeTab === "members" && <Members projectId={project.id} sessionId={sessionId} authenticatedFetch={authenticatedFetch} />}
+            {activeTab === "knowledge" && <Knowledge projectId={project.id} sessionId={sessionId} authenticatedFetch={authenticatedFetch} />}
             {activeTab === "integrations" && (
               <Integrations
                 project={project}
+                sessionId={sessionId}
                 authenticatedFetch={authenticatedFetch}
               />
             )}
@@ -299,6 +398,7 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
                 projectId={project.id}
                 projectName={project.name}
                 organizationId={project.organization_id}
+                sessionId={sessionId}
                 authenticatedFetch={authenticatedFetch}
                 onOpenIntegrations={() => setActiveTab("integrations")}
               />
@@ -326,13 +426,29 @@ export default function Projects({ authenticatedFetch, navigate, username }: Pro
 
   return (
     <main className="operations-shell">
-      <header className="operations-topbar"><button className="operations-back" onClick={() => navigate("/app")}><ArrowLeft size={16} /> Chat</button><span className="operations-user">{username}</span></header>
+      <header className="operations-topbar">
+        <button className="operations-back" onClick={() => navigate("/app")}><ArrowLeft size={16} /> Chat</button>
+        <div className="operations-topbar-actions">
+          {isRefreshing && <span className="query-refresh-status" role="status">Updating…</span>}
+          <ThemeSelector />
+          <span className="operations-user">{username}</span>
+        </div>
+      </header>
       <div className="projects-dashboard">
         <header className="projects-header">
           <div><p className="operations-kicker">Pagetrail workspace</p><h1>Projects</h1><p>Plan work, track milestones, and coordinate execution.</p></div>
           <button className="operations-primary" onClick={() => setShowCreateProject(true)}><Plus size={16} /> New project</button>
         </header>
-        {error && <div className="operations-error">{error}</div>}
+        {visibleError && (
+          <div className="operations-error" role="alert">
+            <span>{visibleError}</span>
+            <button type="button" onClick={() => void Promise.all([
+              organizationsQuery.refetch(),
+              projectsQuery.refetch(),
+              metricsQuery.refetch(),
+            ])}>Retry</button>
+          </div>
+        )}
         <section className="metric-grid">
           <article><FolderKanban size={19} /><span>Active projects</span><strong>{metrics.active_projects}</strong></article>
           <article><ListChecks size={19} /><span>Total tasks</span><strong>{metrics.total_tasks}</strong></article>
@@ -379,32 +495,100 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function Members({ projectId, authenticatedFetch }: { projectId: number; authenticatedFetch: Props["authenticatedFetch"] }) {
-  const [members, setMembers] = useState<Array<{ id: number; user_id: number; role: string }>>([]);
-  useEffect(() => {
-    void authenticatedFetch(`/api/projects/${projectId}/members`).then(async (response) => {
-      if (response.ok) setMembers(await response.json());
-    });
-  }, [projectId, authenticatedFetch]);
-  return <section className="operations-panel"><h2>Members</h2>{members.length === 0 ? <p className="operations-empty">No project members found.</p> : members.map((member) => <div className="task-row" key={member.id}><span>User {member.user_id}</span><span className="status">{member.role}</span></div>)}</section>;
+function Members({
+  projectId,
+  sessionId,
+  authenticatedFetch,
+}: {
+  projectId: number;
+  sessionId: string;
+  authenticatedFetch: Props["authenticatedFetch"];
+}) {
+  const membersQuery = useQuery({
+    queryKey: queryKeys.projectMembers(sessionId, projectId),
+    queryFn: ({ signal }) =>
+      fetchJson<Array<{ id: number; user_id: number; role: string }>>(
+        authenticatedFetch,
+        `/api/projects/${projectId}/members`,
+        signal,
+        "Unable to load project members.",
+      ),
+    staleTime: queryTimes.projectMembers,
+  });
+  const members = membersQuery.data ?? [];
+  return (
+    <section className="operations-panel">
+      <h2>Members</h2>
+      {membersQuery.isPending ? (
+        <p className="operations-empty">Loading project members…</p>
+      ) : membersQuery.error ? (
+        <p className="operations-error" role="alert">
+          {getErrorMessage(membersQuery.error, "Unable to load project members.")}
+          <button type="button" onClick={() => void membersQuery.refetch()}>Retry</button>
+        </p>
+      ) : members.length === 0 ? (
+        <p className="operations-empty">No project members found.</p>
+      ) : members.map((member) => (
+        <div className="task-row" key={member.id}>
+          <span>User {member.user_id}</span><span className="status">{member.role}</span>
+        </div>
+      ))}
+    </section>
+  );
 }
 
-function Knowledge({ projectId, authenticatedFetch }: { projectId: number; authenticatedFetch: Props["authenticatedFetch"] }) {
-  const [documents, setDocuments] = useState<Array<{ id: number; filename: string; processing_status: string }>>([]);
-  const [notes, setNotes] = useState<Array<{ id: number; title: string }>>([]);
-  useEffect(() => {
-    void Promise.all([
-      authenticatedFetch(`/api/projects/${projectId}/documents`),
-      authenticatedFetch(`/api/projects/${projectId}/meeting-notes`),
-    ]).then(async ([documentResponse, noteResponse]) => {
-      if (documentResponse.ok) setDocuments(await documentResponse.json());
-      if (noteResponse.ok) setNotes(await noteResponse.json());
-    });
-  }, [projectId, authenticatedFetch]);
+function Knowledge({
+  projectId,
+  sessionId,
+  authenticatedFetch,
+}: {
+  projectId: number;
+  sessionId: string;
+  authenticatedFetch: Props["authenticatedFetch"];
+}) {
+  const documentsQuery = useQuery({
+    queryKey: queryKeys.projectDocuments(sessionId, projectId),
+    queryFn: ({ signal }) =>
+      fetchJson<Array<{ id: number; filename: string; processing_status: string }>>(
+        authenticatedFetch,
+        `/api/projects/${projectId}/documents`,
+        signal,
+        "Unable to load project documents.",
+      ),
+    staleTime: queryTimes.projectDocuments,
+  });
+  const notesQuery = useQuery({
+    queryKey: queryKeys.projectMeetingNotes(sessionId, projectId),
+    queryFn: ({ signal }) =>
+      fetchJson<Array<{ id: number; title: string }>>(
+        authenticatedFetch,
+        `/api/projects/${projectId}/meeting-notes`,
+        signal,
+        "Unable to load meeting notes.",
+      ),
+    staleTime: queryTimes.meetingNotes,
+  });
+  const documents = documentsQuery.data ?? [];
+  const notes = notesQuery.data ?? [];
+  const loadError = documentsQuery.error ?? notesQuery.error;
   return (
     <section className="operations-panel">
       <h2>Project knowledge</h2>
-      {documents.length === 0 && notes.length === 0 ? <p className="operations-empty">No project documents or meeting notes yet.</p> : (
+      {loadError ? (
+        <p className="operations-error" role="alert">
+          {getErrorMessage(loadError, "Unable to load project knowledge.")}
+          <button
+            type="button"
+            onClick={() => void Promise.all([documentsQuery.refetch(), notesQuery.refetch()])}
+          >
+            Retry
+          </button>
+        </p>
+      ) : documentsQuery.isPending || notesQuery.isPending ? (
+        <p className="operations-empty">Loading project knowledge…</p>
+      ) : documents.length === 0 && notes.length === 0 ? (
+        <p className="operations-empty">No project documents or meeting notes yet.</p>
+      ) : (
         <div className="knowledge-list">
           {documents.map((document) => <div className="task-row" key={`doc-${document.id}`}><span>{document.filename}</span><span className="status">{document.processing_status}</span></div>)}
           {notes.map((note) => <div className="task-row" key={`note-${note.id}`}><span>{note.title}</span><span className="status">Meeting note</span></div>)}
@@ -456,47 +640,66 @@ type ConnectedRepository = {
 
 function Integrations({
   project,
+  sessionId,
   authenticatedFetch,
 }: {
   project: Project;
+  sessionId: string;
   authenticatedFetch: Props["authenticatedFetch"];
 }) {
-  const [connections, setConnections] = useState<GitHubConnection[]>([]);
   const [selectedConnectionId, setSelectedConnectionId] = useState<number | null>(null);
-  const [availableRepos, setAvailableRepos] = useState<GitHubRepositoryItem[]>([]);
-  const [connectedRepos, setConnectedRepos] = useState<ConnectedRepository[]>([]);
   const [repoSearch, setRepoSearch] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [loadingRepos, setLoadingRepos] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [error, setError] = useState("");
-
-  const loadIntegrations = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const [connRes, linkedRes] = await Promise.all([
-        authenticatedFetch(`/api/organizations/${project.organization_id}/integrations/github`),
-        authenticatedFetch(`/api/projects/${project.id}/integrations/github/repositories`),
-      ]);
-      if (!connRes.ok || !linkedRes.ok) {
-        throw new Error("Unable to load GitHub integrations.");
-      }
-      const connData = (await connRes.json()) as GitHubConnection[];
-      const linkedData = (await linkedRes.json()) as ConnectedRepository[];
-      setConnections(connData);
-      setConnectedRepos(linkedData);
-      setSelectedConnectionId((current) => {
-        if (current && connData.some((item) => item.id === current)) return current;
-        return connData[0]?.id ?? null;
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load GitHub integrations.");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const connectionsQuery = useQuery({
+    queryKey: queryKeys.githubOrganizationConnections(sessionId, project.organization_id),
+    queryFn: ({ signal }) =>
+      fetchJson<GitHubConnection[]>(
+        authenticatedFetch,
+        `/api/organizations/${project.organization_id}/integrations/github`,
+        signal,
+        "Unable to load GitHub connections.",
+      ),
+    staleTime: queryTimes.githubMetadata,
+  });
+  const connectedRepositoriesQuery = useQuery({
+    queryKey: queryKeys.githubProjectRepositories(sessionId, project.id),
+    queryFn: ({ signal }) =>
+      fetchJson<ConnectedRepository[]>(
+        authenticatedFetch,
+        `/api/projects/${project.id}/integrations/github/repositories`,
+        signal,
+        "Unable to load connected repositories.",
+      ),
+    staleTime: queryTimes.githubMetadata,
+  });
+  const availableRepositoriesQuery = useQuery({
+    queryKey: queryKeys.githubInstallationRepositories(
+      sessionId,
+      selectedConnectionId ?? 0,
+    ),
+    queryFn: ({ signal }) =>
+      fetchJson<GitHubRepositoryItem[]>(
+        authenticatedFetch,
+        `/api/integrations/${selectedConnectionId}/repositories`,
+        signal,
+        "Unable to load repositories from GitHub.",
+      ),
+    enabled: selectedConnectionId !== null,
+    staleTime: queryTimes.githubMetadata,
+  });
+  const connections = connectionsQuery.data ?? [];
+  const connectedRepos = connectedRepositoriesQuery.data ?? [];
+  const availableRepos = availableRepositoriesQuery.data ?? [];
+  const loading = connectionsQuery.isPending || connectedRepositoriesQuery.isPending;
+  const loadingRepos =
+    selectedConnectionId !== null && availableRepositoriesQuery.isPending;
+  const loadError =
+    connectionsQuery.error ?? connectedRepositoriesQuery.error ?? availableRepositoriesQuery.error;
+  const visibleError = error || (
+    loadError ? getErrorMessage(loadError, "Unable to load GitHub integrations.") : ""
+  );
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -511,35 +714,17 @@ function Integrations({
     if (params.has("tab") || params.has("github")) {
       window.history.replaceState({}, "", window.location.pathname);
     }
-
-    void loadIntegrations();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, project.organization_id]);
 
   useEffect(() => {
-    if (!selectedConnectionId) {
-      setAvailableRepos([]);
-      return;
-    }
-    const fetchRepos = async () => {
-      setLoadingRepos(true);
-      setError("");
-      try {
-        const response = await authenticatedFetch(`/api/integrations/${selectedConnectionId}/repositories`);
-        const data = await response.json().catch(() => []);
-        if (!response.ok) {
-          throw new Error((data as { detail?: string }).detail || "Unable to load repositories.");
-        }
-        setAvailableRepos(data as GitHubRepositoryItem[]);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Unable to load repositories.");
-        setAvailableRepos([]);
-      } finally {
-        setLoadingRepos(false);
-      }
-    };
-    void fetchRepos();
-  }, [selectedConnectionId, authenticatedFetch]);
+    const connectionData = connectionsQuery.data;
+    if (!connectionData) return;
+    setSelectedConnectionId((current) =>
+      current && connectionData.some((item) => item.id === current)
+        ? current
+        : connectionData[0]?.id ?? null,
+    );
+  }, [connectionsQuery.data]);
 
   const handleConnectGitHub = async () => {
     setBusyAction("install");
@@ -578,7 +763,17 @@ function Integrations({
         throw new Error(data.detail || "Unable to disconnect GitHub.");
       }
       setStatusMessage("GitHub integration disconnected.");
-      await loadIntegrations();
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.githubOrganizationConnections(sessionId, project.organization_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.githubProjectRepositories(sessionId, project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.githubInstallationRepositories(sessionId, connectionId),
+        }),
+      ]);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to disconnect GitHub.");
     } finally {
@@ -610,10 +805,19 @@ function Integrations({
           `Synced ${repo.repository_full_name}: ${run?.imported_count ?? 0} imported, ${run?.updated_count ?? 0} updated.`,
         );
       }
-      await loadIntegrations();
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.githubProjectRepositories(sessionId, project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.githubRepositorySyncStatus(sessionId, project.id, repo.id),
+        }),
+      ]);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Repository synchronization failed.");
-      await loadIntegrations();
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.githubProjectRepositories(sessionId, project.id),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -637,7 +841,9 @@ function Integrations({
       if (!response.ok) {
         throw new Error(data.detail || "Unable to connect repository.");
       }
-      setConnectedRepos((current) => [data as ConnectedRepository, ...current]);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.githubProjectRepositories(sessionId, project.id),
+      });
       setStatusMessage(`Connected ${repo.repository_full_name} to ${project.name}.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to connect repository.");
@@ -658,7 +864,9 @@ function Integrations({
         const data = await response.json().catch(() => ({}));
         throw new Error(data.detail || "Unable to remove repository.");
       }
-      setConnectedRepos((current) => current.filter((item) => item.id !== repoAssociation.id));
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.githubProjectRepositories(sessionId, project.id),
+      });
       setStatusMessage(`Removed ${repoAssociation.repository_full_name} from ${project.name}.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to remove repository.");
@@ -694,7 +902,16 @@ function Integrations({
         </div>
 
         {statusMessage && <div className="integrations-banner integrations-banner--success">{statusMessage}</div>}
-        {error && <div className="operations-error integrations-banner">{error}</div>}
+        {visibleError && (
+          <div className="operations-error integrations-banner" role="alert">
+            <span>{visibleError}</span>
+            <button type="button" onClick={() => void Promise.all([
+              connectionsQuery.refetch(),
+              connectedRepositoriesQuery.refetch(),
+              selectedConnectionId === null ? Promise.resolve(null) : availableRepositoriesQuery.refetch(),
+            ])}>Retry</button>
+          </div>
+        )}
 
         {loading ? (
           <p className="operations-empty">Loading GitHub connections…</p>
