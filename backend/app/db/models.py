@@ -109,6 +109,15 @@ class Conversation(Base):
     thread_id = Column(String(255), unique=True, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     name = Column(String(255), nullable=False)
+    context_type = Column(String(24), nullable=False, default="personal", server_default=text("'personal'"))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    repository_id = Column(
+        Integer,
+        ForeignKey("integration_repositories.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    repository_full_name = Column(String(255), nullable=True)
     created_at = Column(String(255), default=utcnow_iso)
     updated_at = Column(String(255), default=utcnow_iso, onupdate=utcnow_iso)
     messages = relationship("ChatMessage", back_populates="conversation", cascade="all, delete-orphan")
@@ -167,6 +176,7 @@ class ChatMessage(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     role = Column(String(50), nullable=False)
     content = Column(Text, nullable=False)
+    message_metadata = Column("metadata", _json_type(), nullable=False, default=dict, server_default=text("'{}'"))
     created_at = Column(String(255), default=utcnow_iso)
     updated_at = Column(String(255), default=utcnow_iso, onupdate=utcnow_iso)
 

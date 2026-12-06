@@ -16,6 +16,8 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import brandLogoUrl from "./assets/pagetrail-icon.png";
+import BranchedMenu from "./components/BranchedMenu";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryTimes } from "./queryClient";
@@ -212,10 +214,27 @@ export default function Overview({
   return (
     <main className="operations-shell overview-shell">
       <aside className="overview-sidebar">
-        <button className="overview-brand" onClick={() => navigate("/")} aria-label="Pagetrail overview">
-          <span className="overview-brand-mark">P</span>
-          <strong>Pagetrail</strong>
+        <button className="brand overview-brand" onClick={() => navigate("/")} aria-label="Pagetrail overview">
+          <span className="brand-mark">
+            <img className="brand-logo-image" src={brandLogoUrl} alt="" aria-hidden="true" />
+          </span>
+          <span>Pagetrail</span>
         </button>
+        <BranchedMenu
+          className="workspace-navigation overview-workspace-navigation"
+          items={[
+            {
+              label: "Workspace",
+              children: [
+                { value: "overview", label: "Overview", icon: <LayoutDashboard aria-hidden="true" /> },
+                { value: "projects", label: "Projects", icon: <FolderKanban aria-hidden="true" /> },
+                { value: "assistant", label: "AI Assistant", icon: <MessageSquare aria-hidden="true" /> },
+              ],
+            },
+          ]}
+          activeValue="overview"
+          onSelect={(value) => navigate(value === "assistant" ? "/app" : `/${value}`)}
+        />
         <nav className="overview-navigation" aria-label="Workspace navigation">
           <button className="active" aria-current="page" onClick={() => navigate("/overview")}><LayoutDashboard size={16} /> Overview</button>
           <button onClick={() => navigate("/projects")}><FolderKanban size={16} /> Projects</button>
@@ -258,14 +277,14 @@ export default function Overview({
           <div className="overview-ask-copy">
             <p className="overview-section-label"><Sparkles size={14} /> Workspace assistant</p>
             <h2 id="overview-ask-title">Ask Pagetrail</h2>
-            <p>Find answers across your project context, tasks, and milestones.</p>
+            <p>Ask about documents uploaded to a conversation, or explore a question with the assistant.</p>
           </div>
           <form className="overview-ask" onSubmit={askPagetrail}>
             <Search size={18} aria-hidden="true" />
             <input
               value={askText}
               onChange={(event) => setAskText(event.target.value)}
-              placeholder="Ask about a project, task, or milestone"
+              placeholder="Ask a question or describe what to search for"
               aria-label="Ask Pagetrail"
             />
             <button type="submit" disabled={!askText.trim()}>
@@ -441,16 +460,6 @@ export default function Overview({
                 <div><p>Quick actions</p><h2>Pick up where you left off</h2></div>
               </header>
               <div className="overview-quick-actions">
-                {recentProjects[0] && (
-                  <button onClick={() => navigate(`/projects/${recentProjects[0].id}`)}>
-                    <FolderKanban size={17} aria-hidden="true" />
-                    <span>
-                      <strong>Continue {recentProjects[0].name}</strong>
-                      <small>Open your most recently updated project</small>
-                    </span>
-                    <ArrowRight size={15} aria-hidden="true" />
-                  </button>
-                )}
                 {nextMilestone && (
                   <button onClick={() => navigate(`/projects/${nextMilestone.project_id}`)}>
                     <CalendarDays size={17} aria-hidden="true" />
@@ -465,11 +474,11 @@ export default function Overview({
                     <ArrowRight size={15} aria-hidden="true" />
                   </button>
                 )}
-                {!recentProjects[0] && !nextMilestone && (
+                {!nextMilestone && (
                   <div className="overview-empty compact">
                     <CheckCircle2 size={20} />
-                    <h3>You’re all caught up</h3>
-                    <p>Project and milestone shortcuts will appear here when available.</p>
+                    <h3>No upcoming milestone</h3>
+                    <p>Milestone reminders will appear here when they are available.</p>
                   </div>
                 )}
               </div>

@@ -1,0 +1,95 @@
+.pagetrail-aurora {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: paint;
+}
+
+.pagetrail-aurora__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pagetrail-aurora[data-webgl] .pagetrail-aurora__ribbon {
+  display: none;
+}
+
+.pagetrail-aurora__ribbon,
+.pagetrail-aurora__glow {
+  position: absolute;
+  width: 110%;
+  height: clamp(150px, 23vh, 250px);
+  left: -5%;
+  top: -1%;
+  border-radius: 0 0 50% 50%;
+  filter: blur(clamp(12px, 2vw, 28px));
+  opacity: 0.92;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.pagetrail-aurora__ribbon--one {
+  background: linear-gradient(
+    90deg,
+    var(--aurora-one) 0%,
+    var(--aurora-two) 23%,
+    var(--aurora-three) 48%,
+    var(--aurora-four) 70%,
+    var(--aurora-five) 100%
+  );
+  animation: pagetrail-aurora-drift 18s ease-in-out infinite alternate;
+}
+
+.pagetrail-aurora__ribbon--two {
+  top: 0;
+  left: 8%;
+  width: 84%;
+  height: clamp(100px, 18vh, 190px);
+  border-radius: 0 0 48% 52%;
+  opacity: 0.48;
+  filter: blur(clamp(22px, 4vw, 48px));
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--aurora-three) 72%, white),
+    color-mix(in srgb, var(--aurora-four) 60%, white),
+    transparent
+  );
+  animation: pagetrail-aurora-drift 22s ease-in-out -5s infinite alternate-reverse;
+}
+
+.pagetrail-aurora__glow {
+  inset: 0;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  filter: none;
+  opacity: 1;
+  background: linear-gradient(
+    to bottom,
+    transparent 0,
+    rgba(17, 17, 15, 0.05) 38%,
+    rgba(17, 17, 15, 0.74) 72%,
+    var(--app-background) 100%
+  );
+}
+
+@keyframes pagetrail-aurora-drift {
+  from {
+    transform: translate3d(-2%, 0, 0) scaleX(0.98);
+  }
+  to {
+    transform: translate3d(2%, 5px, 0) scaleX(1.03);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pagetrail-aurora__ribbon {
+    animation: none;
+    transform: none;
+  }
+}

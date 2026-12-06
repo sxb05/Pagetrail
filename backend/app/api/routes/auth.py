@@ -226,7 +226,7 @@ def google_login(
     credential_data: GoogleCredential,
     db: Annotated[Session, Depends(get_db)],
 ) -> TokenResponse:
-    client_id = settings.GOOGLE_CLIENT_ID or settings.VITE_GOOGLE_CLIENT_ID
+    client_id = settings.VITE_GOOGLE_CLIENT_ID or settings.GOOGLE_CLIENT_ID
     if not client_id:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

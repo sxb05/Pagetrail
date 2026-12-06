@@ -282,7 +282,13 @@ def list_conversations(user_id: int):
         session.close()
 
 
-def save_chat_message(thread_id: str, user_id: int, role: str, content: str) -> bool:
+def save_chat_message(
+    thread_id: str,
+    user_id: int,
+    role: str,
+    content: str,
+    metadata: dict | None = None,
+) -> bool:
     session = SessionLocal()
     set_session_user_id(session, user_id)
     try:
@@ -294,7 +300,11 @@ def save_chat_message(thread_id: str, user_id: int, role: str, content: str) -> 
         if conversation is None:
             return False
         message = ChatMessage(
-            thread_id=thread_id, user_id=user_id, role=role, content=content
+            thread_id=thread_id,
+            user_id=user_id,
+            role=role,
+            content=content,
+            message_metadata=metadata or {},
         )
         session.add(message)
         conversation.updated_at = datetime.utcnow().isoformat()
