@@ -237,12 +237,12 @@ semantics for reads and writes (including cross-organization consistency); do
 not infer missing foreign keys or ownership columns.
 
 The production `pagetrail_runtime` role currently has no `LOGIN` privilege.
-That and the runtime database URL remain deployment blockers: after 006 is
-reviewed and applied through the migration process, operations must separately
-provision the approved least-privilege runtime connection. Keep that role
-`NOBYPASSRLS`, non-superuser, without schema `CREATE`, and limited to explicit
-application-table grants. Do not use the migration/admin role for normal
-application traffic.
+That and the runtime database URL remain deployment blockers, separate from
+the engineering-assistant context migration. Operations must provision the
+approved least-privilege runtime connection through a separately reviewed
+deployment change. Keep that role `NOBYPASSRLS`, non-superuser, without schema
+`CREATE`, and limited to explicit application-table grants. Do not use the
+migration/admin role for normal application traffic.
 
 Task 02B.1's auth-bootstrap decision, threat boundary, ownership/backfill
 assessment, proposed CRUD policy matrix, and migration blockers are recorded
