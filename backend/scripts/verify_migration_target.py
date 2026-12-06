@@ -41,6 +41,37 @@ PROJECT_OPERATION_TABLES = {
     "audit_logs",
 }
 
+INTEGRATION_TABLES = {
+    "integration_repositories",
+    "integration_install_states",
+}
+
+GITHUB_SYNC_TABLES = {
+    "github_repository_sync_states",
+    "github_sync_runs",
+    "github_issues",
+    "github_pull_requests",
+    "github_commits",
+    "github_pull_request_reviews",
+}
+
+REVISION_ORDER = {
+    None: 0,
+    "001_existing_production": 1,
+    "002_project_operations": 2,
+    "003_personal_organizations": 3,
+    "004_github_integration": 4,
+    "005_github_repository_sync": 5,
+    "006_engineering_assistant_context": 6,
+}
+
+ASSISTANT_CONVERSATION_COLUMNS = {
+    "context_type",
+    "project_id",
+    "repository_id",
+    "repository_full_name",
+}
+
 BASELINE_COLUMNS = {
     "users": {"id", "username", "password_hash", "email", "google_sub"},
     "conversations": {"id", "thread_id", "user_id", "name", "created_at", "updated_at"},
@@ -186,6 +217,73 @@ def type_matches(column_type, expected: str) -> bool:
     if expected == "datetime":
         return "timestamp" in name or "datetime" in class_name
     return False
+
+
+
+def validate_revision_state(
+    current_revision: str | None,
+    existing_tables: set[str],
+    integration_connection_columns: set[str],
+    conversation_columns: set[str],
+    chat_message_columns: set[str],
+) -> None:
+    """Fail closed unless the live schema matches a known revision in 001–006."""
+    if current_revision not in REVISION_ORDER:
+        raise RuntimeError(
+            f"Unknown Alembic revision {current_revision!r}; refusing migration."
+        )
+
+    rank = REVISION_ORDER[current_revision]
+    expected_managed_tables: set[str] = set()
+    if rank >= 2:
+        expected_managed_tables |= PROJECT_OPERATION_TABLES
+    if rank >= 4:
+        expected_managed_tables |= INTEGRATION_TABLES
+    if rank >= 5:
+        expected_managed_tables |= GITHUB_SYNC_TABLES
+
+    all_managed_tables = (
+        PROJECT_OPERATION_TABLES | INTEGRATION_TABLES | GITHUB_SYNC_TABLES
+    )
+    actual_managed_tables = existing_tables & all_managed_tables
+    missing_tables = sorted(expected_managed_tables - actual_managed_tables)
+    unexpected_tables = sorted(actual_managed_tables - expected_managed_tables)
+    if missing_tables or unexpected_tables:
+        details = []
+        if missing_tables:
+            details.append("missing tables: " + ", ".join(missing_tables))
+        if unexpected_tables:
+            details.append("unexpected tables for this revision: " + ", ".join(unexpected_tables))
+        raise RuntimeError(
+            f"Database schema does not match Alembic revision {current_revision or 'unversioned baseline'}; "
+            + "; ".join(details)
+        )
+
+    has_external_account_type = "external_account_type" in integration_connection_columns
+    if has_external_account_type != (rank >= 4):
+        raise RuntimeError(
+            "integration_connections.external_account_type does not match "
+            f"Alembic revision {current_revision or 'unversioned baseline'}."
+        )
+
+    actual_conversation_context = conversation_columns & ASSISTANT_CONVERSATION_COLUMNS
+    has_message_metadata = "metadata" in chat_message_columns
+    if rank >= 6:
+        missing_context = sorted(ASSISTANT_CONVERSATION_COLUMNS - actual_conversation_context)
+        if missing_context or not has_message_metadata:
+            details = []
+            if missing_context:
+                details.append("missing conversations columns: " + ", ".join(missing_context))
+            if not has_message_metadata:
+                details.append("missing chat_messages.metadata")
+            raise RuntimeError(
+                "Revision 006 is recorded but its schema is incomplete: " + "; ".join(details)
+            )
+    elif actual_conversation_context or has_message_metadata:
+        raise RuntimeError(
+            "Revision 006 context columns exist before revision 006 is recorded; "
+            "refusing to guess or stamp the database."
+        )
 
 
 def main() -> int:
@@ -358,27 +456,43 @@ def main() -> int:
                 + "; ".join(structural_mismatches)
             )
 
-        existing_project_tables = sorted(PROJECT_OPERATION_TABLES & existing)
-        if existing_project_tables:
-            raise RuntimeError(
-                "Project-operation migration target is not clean; existing tables: "
-                + ", ".join(existing_project_tables)
-            )
-
-        if inspect(connection).has_table("alembic_version", schema="public"):
+        current_revision = None
+        if inspector.has_table("alembic_version", schema="public"):
             revisions = [
                 row[0]
-                for row in connection.execute(text("SELECT version_num FROM public.alembic_version")).all()
+                for row in connection.execute(
+                    text("SELECT version_num FROM public.alembic_version")
+                ).all()
             ]
-            if revisions and revisions != ["001_existing_production"]:
+            if len(revisions) > 1:
                 raise RuntimeError(
-                    "Unexpected Alembic revision state. Expected no revision or "
-                    "001_existing_production."
+                    "Multiple Alembic heads are recorded; refusing migration."
                 )
+            current_revision = revisions[0] if revisions else None
 
+        integration_columns = (
+            {column["name"] for column in inspector.get_columns("integration_connections", schema="public")}
+            if "integration_connections" in existing
+            else set()
+        )
+        conversation_columns = {
+            column["name"] for column in inspector.get_columns("conversations", schema="public")
+        }
+        chat_message_columns = {
+            column["name"] for column in inspector.get_columns("chat_messages", schema="public")
+        }
+        validate_revision_state(
+            current_revision,
+            existing,
+            integration_columns,
+            conversation_columns,
+            chat_message_columns,
+        )
+
+    revision_label = current_revision or "unversioned baseline"
     print(
         f"Migration preflight passed for {url.host}:{url.port or 5432}/{url.database}; "
-        "baseline tables present, no project-operation tables present."
+        f"schema matches {revision_label} and can advance to 006_engineering_assistant_context."
     )
     return 0
 

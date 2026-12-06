@@ -26,14 +26,27 @@ deprecated.
 FastAPI lifespan does not call any of these functions. Render deployments
 must not run legacy initialization or migrations automatically.
 
-## Initial revisions
+## Alembic revision chain
 
-- `001_existing_production` describes the read-only-inspected production-era
-  schema: users, conversations, chat messages, long-term memory, RAG documents,
-  LangGraph checkpoint tables, keep-alive logs, pgvector, and the RLS state on
-  existing application tables.
-- `002_project_operations` creates only the newly introduced project,
-  organization, agent, integration, and audit tables.
+- `001_existing_production` is the no-op baseline for the pre-existing
+  production schema: users, conversations, chat messages, long-term memory,
+  RAG documents, LangGraph checkpoint tables, keep-alive logs, pgvector, and
+  the previously inspected RLS state.
+- `002_project_operations` creates the organization, project, agent,
+  integration-connection, and audit tables.
+- `003_personal_organizations` creates/backfills personal organizations and
+  owner memberships for users that do not yet have organization membership.
+- `004_github_integration` adds GitHub installation state and project-linked
+  repository tables.
+- `005_github_repository_sync` adds repository sync state, imported issues,
+  pull requests, commits, reviews, and sync-run tables.
+- `006_engineering_assistant_context` adds persisted context fields to
+  conversations and structured metadata to chat messages.
+
+The controlled production workflow targets the exact revision
+`006_engineering_assistant_context`. Starting from the reviewed legacy
+baseline, Alembic applies the chain in order. Starting from a known earlier
+revision, it advances only the remaining revisions up to 006.
 
 The baseline has not been stamped against production. The production schema
 was read-only inspected and contains no project operations tables. It also
@@ -104,34 +117,50 @@ python -m alembic -c backend/alembic.ini current
 python -m alembic -c backend/alembic.ini check
 ```
 
-## Production procedure
+## Production procedure — upgrade through revision 006
 
-1. Export a verified backup or Supabase point-in-time backup.
-2. Run the read-only target preflight in the GitHub migration workflow or
-   locally against a reviewed production connection.
-3. Confirm every baseline table, column, constraint, and index matches.
-4. Confirm no project-operation tables exist, or stop if migration 003 has
-   already been applied.
-5. Set `ALEMBIC_DATABASE_URL` to the reviewed production migration URL.
-6. Confirm the printed host and database on a terminal session.
-7. Run the migration only from the manual, environment-approved GitHub
-   workflow. The workflow never stamps revisions and never runs on application
-   startup or normal GitHub auto-deploy.
+1. Export and verify a Supabase backup or point-in-time recovery point.
+2. Configure the GitHub Environment `production-migrations` with required
+   reviewers and restrict permitted deployments to `main`.
+3. Configure the environment secret `ALEMBIC_DATABASE_URL` with the
+   dedicated migration connection, and the environment variable
+   `EXPECTED_DATABASE_HOST` with the exact expected database host. Never use
+   the application runtime URL or commit credentials.
+4. Review the target and migration SQL. The preflight verifies the existing
+   production baseline and checks that tables/columns match the recorded
+   Alembic revision. It accepts only the known linear states from the
+   unversioned baseline / 001 through 006; unknown revisions, multiple heads,
+   missing expected tables, unexpected future tables, or partial 006 columns
+   stop the workflow.
+5. Run the manually dispatched **Controlled Database Migrations** workflow
+   from `main`, and enter the exact confirmation `APPLY-006`.
+6. The workflow executes
+   `alembic upgrade 006_engineering_assistant_context`, then asserts that
+   revision 006 is current and runs `alembic check`.
+7. Inspect the Actions result and confirm the reported database host. Only
+   after success should the matching application version be deployed.
 
-For an operator review, use:
+The workflow never uses `stamp`, never runs during FastAPI startup, and never
+runs as part of the normal Render deployment. If preflight refuses the target,
+do not bypass it or manually stamp a revision; inspect the schema and resolve
+the mismatch first.
+
+For an operator review against an explicitly approved database, use:
 
 ```powershell
 $env:PYTHONPATH="backend"
 $env:ALEMBIC_DATABASE_URL="postgresql+psycopg://<migration-user>:<password>@<host>:5432/<database>"
+$env:EXPECTED_DATABASE_HOST="<exact-host>"
 python backend/scripts/verify_migration_target.py
-python -m alembic -c backend/alembic.ini upgrade 003_personal_organizations
+python -m alembic -c backend/alembic.ini upgrade 006_engineering_assistant_context
 python -m alembic -c backend/alembic.ini current
 python -m alembic -c backend/alembic.ini check
 ```
 
-This path applies 001 as a no-op baseline against an existing production
-schema, then applies 002 and 003. It never uses `stamp head`, `stamp 001`, or
-`Base.metadata.create_all()` as migration replacements.
+This applies the remaining revisions in order and stops at 006. It never uses
+`stamp head`, `stamp 001`, or `Base.metadata.create_all()` as migration
+replacements. Do not run the operator commands against production as a
+shortcut around the protected GitHub Environment.
 
 ## Failed migration
 
@@ -164,8 +193,9 @@ an empty/missing setting, for example with `NULLIF(current_setting('app.user_id'
 true), '')::integer`.
 
 Signup, password login, and Google login have no verified Pagetrail JWT yet.
-They run with an empty database identity. Before enabling RLS on `users`,
-revision 006 must provide a separate, narrowly scoped authentication path
+They run with an empty database identity. Before enabling RLS on `users`, a
+separate, future RLS migration (after the already-assigned engineering
+assistant revision 006) must provide a narrowly scoped authentication path
 (such as fixed-search-path `SECURITY DEFINER` functions with `PUBLIC` execution
 revoked and execution granted only to the runtime role, or a separately
 credentialed auth role). It must support username/password lookup for the
@@ -176,7 +206,7 @@ transaction-local identity. Runtime application code no longer invokes
 `PostgresSaver.setup()`; checkpoint table and policy changes must be
 migration-owned.
 
-### Ownership sources for revision 006
+### Ownership sources for a future RLS migration
 
 Policies must follow the actual columns and foreign keys in
 `backend/app/db/models.py` and Alembic revisions 001-005; these are ownership
@@ -202,19 +232,19 @@ paths to design policies around, not policies themselves:
 and `long_term_memory.thread_id` are nullable; legacy null-owned rows need an
 explicit migration/backfill or exclusion decision before enforcing owner
 policies. `rag_documents` ownership is indirect and has no FK to enforce.
-Revision 006 must also define organization/project membership semantics for
-reads and writes (including cross-organization consistency); do not infer
-missing foreign keys or ownership columns.
+The future RLS migration must also define organization/project membership
+semantics for reads and writes (including cross-organization consistency); do
+not infer missing foreign keys or ownership columns.
 
 The production `pagetrail_runtime` role currently has no `LOGIN` privilege.
-That and the runtime database URL remain deployment blockers: after 006 is
-reviewed and applied through the migration process, operations must separately
-provision the approved least-privilege runtime connection. Keep that role
-`NOBYPASSRLS`, non-superuser, without schema `CREATE`, and limited to explicit
-application-table grants. Do not use the migration/admin role for normal
-application traffic.
+That and the runtime database URL remain deployment blockers, separate from
+the engineering-assistant context migration. Operations must provision the
+approved least-privilege runtime connection through a separately reviewed
+deployment change. Keep that role `NOBYPASSRLS`, non-superuser, without schema
+`CREATE`, and limited to explicit application-table grants. Do not use the
+migration/admin role for normal application traffic.
 
 Task 02B.1's auth-bootstrap decision, threat boundary, ownership/backfill
 assessment, proposed CRUD policy matrix, and migration blockers are recorded
-in [RLS_READINESS.md](./RLS_READINESS.md). No policy SQL or migration 006 is
-installed by that report.
+in [RLS_READINESS.md](./RLS_READINESS.md). That readiness report does not
+install RLS policies or change the engineering-assistant revision 006.

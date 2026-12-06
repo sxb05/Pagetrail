@@ -1,5 +1,7 @@
 name: Controlled Database Migrations
 
+run-name: Controlled migration to Alembic revision 006
+
 permissions:
   contents: read
 
@@ -11,14 +13,15 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: 'Type APPLY-003 to run the complete project and workspace migration'
+        description: 'Type APPLY-006 to migrate the approved production schema through engineering assistant context'
         required: true
         type: string
 
 jobs:
   migrate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: production-migrations
 
     steps:
@@ -37,9 +40,9 @@ jobs:
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
-          test "$CONFIRMATION" = "APPLY-003"
+          test "$CONFIRMATION" = "APPLY-006"
 
-      - name: Read-only migration preflight
+      - name: Read-only baseline and revision-aware schema preflight
         env:
           PYTHONPATH: backend
           ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
@@ -47,17 +50,23 @@ jobs:
         run: |
           python backend/scripts/verify_migration_target.py
 
-      - name: Apply project operations and workspace migrations
+      - name: Apply migrations through engineering assistant context
         env:
           PYTHONPATH: backend
           ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
         run: |
-          alembic -c backend/alembic.ini upgrade 003_personal_organizations
+          alembic -c backend/alembic.ini upgrade 006_engineering_assistant_context
 
-      - name: Verify migration result
+      - name: Verify exact migration revision and schema
         env:
           PYTHONPATH: backend
           ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
+        shell: bash
         run: |
-          alembic -c backend/alembic.ini current
+          current_revision="$(alembic -c backend/alembic.ini current)"
+          printf '%s\n' "$current_revision"
+          if ! grep -Fq "006_engineering_assistant_context" <<< "$current_revision"; then
+            echo "Expected Alembic revision 006_engineering_assistant_context after migration."
+            exit 1
+          fi
           alembic -c backend/alembic.ini check
