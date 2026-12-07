@@ -60,10 +60,8 @@ def workspace_env(monkeypatch, tmp_path):
     app.dependency_overrides[auth_route.get_db] = override_db
     monkeypatch.setattr(db_session, "engine", engine)
     monkeypatch.setattr(db_session, "SessionLocal", SessionFactory)
-    monkeypatch.setattr(chat_route, "engine", engine)
     monkeypatch.setattr(rag, "engine", engine)
     monkeypatch.setattr(rag, "set_connection_user_id", lambda _conn, _uid: None)
-    monkeypatch.setattr(chat_route, "set_connection_user_id", lambda _conn, _uid: None)
 
     vector = [0.01] * rag.EMBEDDING_DIM
     monkeypatch.setattr(

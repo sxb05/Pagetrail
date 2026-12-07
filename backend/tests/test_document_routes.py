@@ -27,7 +27,6 @@ def doc_test_env(monkeypatch):
     rag.metadata.create_all(bind=test_engine)
 
     monkeypatch.setattr(db_session, "engine", test_engine)
-    monkeypatch.setattr(chat_route, "engine", test_engine)
     monkeypatch.setattr(rag, "engine", test_engine)
 
     TestSessionLocal = sessionmaker(
