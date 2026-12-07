@@ -283,7 +283,7 @@ def test_document_retrieval_only_returns_documents_for_owner(monkeypatch):
 
         assert isinstance(user_b_results, list)
         assert [item["content"] for item in user_b_results] == ["B private document"]
-        assert applied_identities == [user_a_id, user_a_id, user_b_id]
+        assert applied_identities == [user_a_id, user_a_id, user_a_id, user_b_id, user_b_id]
 
     finally:
         rag.metadata.drop_all(bind=test_engine)

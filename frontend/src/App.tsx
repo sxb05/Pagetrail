@@ -54,9 +54,11 @@ type MessageMetadata = {
   workflow_type?: string;
   read_only?: boolean;
   run_id?: number;
+  streaming?: boolean;
   sources?: MessageSource[];
 };
 type ChatMessage = {
+  id?: number;
   role: "user" | "assistant";
   content: string;
   metadata?: MessageMetadata;
@@ -401,6 +403,15 @@ function App() {
   const logoutInProgressRef = useRef(false);
   const submitInFlightRef = useRef(false);
   const uploadInFlightRef = useRef(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
 
   const toggleSidebar = () => {
     setSidebarOpen((prev) => {
@@ -754,6 +765,7 @@ function App() {
     if (!bottomRef.current) return;
     const isThreadSwitch = lastScrolledThreadRef.current !== threadId;
     lastScrolledThreadRef.current = threadId;
+    if (!isThreadSwitch && !isNearBottomRef.current) return;
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     bottomRef.current.scrollIntoView({
       behavior: isThreadSwitch || reduceMotion ? "auto" : "smooth",
@@ -1054,29 +1066,137 @@ function App() {
       setError("");
       setInput("");
       const userMessage: ChatMessage = { role: "user", content: trimmed };
-      setMessages((current) => [...current, userMessage]);
-      if (historyKey) {
-        queryClient.setQueryData<ChatMessage[]>(
-          historyKey,
-          (current) => [...(current ?? []), userMessage],
-        );
-      }
+      const placeholderAssistant: ChatMessage = {
+        role: "assistant",
+        content: "",
+        metadata: { streaming: true },
+      };
+      setMessages((current) => [...current, userMessage, placeholderAssistant]);
 
-      const response = await authenticatedFetch("/api/chat", {
+      const abortController = new AbortController();
+      streamAbortRef.current = abortController;
+
+      const response = await authenticatedFetch("/api/chat/stream", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
         body: JSON.stringify({ thread_id: activeThread, message: trimmed, model }),
+        signal: abortController.signal,
       });
-      const data = await response.json().catch(() => ({}));
+
       if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
         throw new Error(publicErrorMessage(data.detail, "Something went wrong."));
       }
+      if (!response.body) {
+        throw new Error("Streaming response body is unavailable.");
+      }
 
-      setMessages((current) => [...current, data as ChatMessage]);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalAssistantMessage: ChatMessage | null = null;
+      let streamErrorMessage: string | null = null;
+
+      const processSseFrame = (rawFrame: string) => {
+        const lines = rawFrame.split(/\r?\n/);
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (!dataLines.length) return;
+        const payloadText = dataLines.join("\n");
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(payloadText) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (eventName === "meta") {
+          setMessages((current) => {
+            if (!current.length) return current;
+            const next = [...current];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant") {
+              next[next.length - 1] = {
+                ...last,
+                metadata: {
+                  ...(last.metadata ?? {}),
+                  workflow_type: typeof payload.workflow_type === "string" ? payload.workflow_type : undefined,
+                  read_only: typeof payload.read_only === "boolean" ? payload.read_only : undefined,
+                  run_id: typeof payload.run_id === "number" ? payload.run_id : undefined,
+                  streaming: true,
+                },
+              };
+            }
+            return next;
+          });
+        } else if (eventName === "delta") {
+          const deltaText = typeof payload.text === "string" ? payload.text : "";
+          if (!deltaText) return;
+          setMessages((current) => {
+            if (!current.length) return current;
+            const next = [...current];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant") {
+              next[next.length - 1] = {
+                ...last,
+                content: `${last.content}${deltaText}`,
+              };
+            }
+            return next;
+          });
+        } else if (eventName === "done") {
+          finalAssistantMessage = {
+            role: "assistant",
+            content: typeof payload.content === "string" ? payload.content : "",
+            metadata: (payload.metadata as MessageMetadata | undefined) ?? {},
+          };
+        } else if (eventName === "error") {
+          streamErrorMessage = publicErrorMessage(payload.detail, "Unable to generate a response. Please try again.");
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          if (frame.trim()) processSseFrame(frame);
+        }
+      }
+      if (buffer.trim()) {
+        processSseFrame(buffer);
+      }
+
+      if (streamErrorMessage) {
+        throw new Error(streamErrorMessage);
+      }
+      if (!finalAssistantMessage) {
+        throw new Error("The response stream ended unexpectedly. Please try again.");
+      }
+
+      const confirmedAssistant = finalAssistantMessage;
+      setMessages((current) => {
+        if (!current.length) return [userMessage, confirmedAssistant];
+        const next = [...current];
+        next[next.length - 1] = confirmedAssistant;
+        return next;
+      });
       if (historyKey) {
         queryClient.setQueryData<ChatMessage[]>(
           historyKey,
-          (current) => [...(current ?? []), data as ChatMessage],
+          (current) => [...(current ?? []), userMessage, confirmedAssistant],
         );
       }
       updateConversations((current) =>
@@ -1087,8 +1207,18 @@ function App() {
         ),
       );
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Unable to send message.");
+      setMessages((current) => {
+        if (current.length >= 2 && current[current.length - 1]?.role === "assistant" && current[current.length - 2]?.role === "user") {
+          return current.slice(0, -2);
+        }
+        return current;
+      });
+      setInput((current) => current || trimmed);
+      if (!(submitError instanceof DOMException && submitError.name === "AbortError")) {
+        setError(submitError instanceof Error ? submitError.message : "Unable to send message.");
+      }
     } finally {
+      streamAbortRef.current = null;
       submitInFlightRef.current = false;
       setLoading(false);
     }
@@ -1466,9 +1596,18 @@ function App() {
               </div>
             </div>
           ) : (
-            <div className="message-list">
-              {messages.map((message, index) => <Message key={`${message.role}-${index}`} message={message} />)}
-              {loading && (
+            <div
+              ref={messageListRef}
+              className="message-list"
+              onScroll={() => {
+                const el = messageListRef.current;
+                if (!el) return;
+                const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                isNearBottomRef.current = distanceFromBottom <= 120;
+              }}
+            >
+              {messages.map((message, index) => <Message key={`${message.role}-${message.id ?? index}`} message={message} />)}
+              {loading && !messages[messages.length - 1]?.metadata?.streaming && (
                 <div className="message-row assistant">
                   <div className="assistant-avatar"><BrandLogo size={15} /></div>
                   <LatticeLoader label="Pagetrail is thinking" />
@@ -1659,7 +1798,13 @@ function Message({ message }: { message: ChatMessage }) {
       {isUser ? <div className="avatar message-avatar">s</div> : <div className="assistant-avatar"><BrandLogo size={15} /></div>}
       <div className="message-content">
         <div className="message-role">{isUser ? "You" : "Pagetrail"}</div>
-        {isUser ? <div className="message-text">{message.content}</div> : <AssistantText content={message.content} />}
+        {isUser ? (
+          <div className="message-text">{message.content}</div>
+        ) : message.metadata?.streaming && !message.content ? (
+          <LatticeLoader label="Pagetrail is generating" />
+        ) : (
+          <AssistantText content={message.content} />
+        )}
         {!isUser && (workflowLabel || sources.length > 0) && (
           <div className="assistant-evidence">
             {workflowLabel && (
