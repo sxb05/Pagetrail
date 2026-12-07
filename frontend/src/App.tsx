@@ -63,6 +63,7 @@ type ChatMessage = {
   content: string;
   metadata?: MessageMetadata;
 };
+const HISTORY_PAGE_SIZE = 100;
 type AssistantProject = { id: number; name: string };
 type AssistantRepository = { id: number; repository_full_name: string };
 type UploadedDoc = {
@@ -373,6 +374,8 @@ function App() {
   const [nextChatProjectId, setNextChatProjectId] = useState<number | null>(null);
   const [nextChatRepositoryId, setNextChatRepositoryId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hasOlderHistory, setHasOlderHistory] = useState(false);
+  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false);
   const [input, setInput] = useState(() => {
     if (window.location.pathname === "/app") {
       return new URLSearchParams(window.location.search).get("prompt") || "";
@@ -406,6 +409,7 @@ function App() {
   const streamAbortRef = useRef<AbortController | null>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
+  const olderHistoryInFlightRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -516,7 +520,7 @@ function App() {
     queryFn: ({ signal }) =>
       fetchJson<ChatMessage[]>(
         authenticatedFetch,
-        `/api/conversations/${threadId}/messages`,
+        `/api/conversations/${threadId}/messages?limit=${HISTORY_PAGE_SIZE}`,
         signal,
         "Unable to load conversation history.",
       ),
@@ -537,7 +541,10 @@ function App() {
   });
 
   useEffect(() => {
-    if (historyQuery.data !== undefined) setMessages(historyQuery.data);
+    if (historyQuery.data !== undefined) {
+      setMessages(historyQuery.data);
+      setHasOlderHistory(historyQuery.data.length === HISTORY_PAGE_SIZE);
+    }
   }, [historyQuery.data]);
 
   useEffect(() => {
@@ -791,7 +798,7 @@ function App() {
           : "Personal";
 
   function selectConversation(id: string) {
-    if (submitInFlightRef.current || uploadInFlightRef.current) return;
+    if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
     setThreadId(id);
     if (window.innerWidth <= 720) {
       closeSidebar();
@@ -801,6 +808,77 @@ function App() {
     setPendingFiles([]);
     setMessages([]);
     setUploadedDocuments([]);
+  }
+
+  async function loadOlderHistory() {
+    if (
+      !threadId ||
+      !querySessionId ||
+      !messages.length ||
+      !messages[0].id ||
+      olderHistoryInFlightRef.current ||
+      !hasOlderHistory
+    ) return;
+
+    const requestedThreadId = threadId;
+    const requestedSessionId = querySessionId;
+    const oldestMessageId = messages[0].id;
+    const historyKey = queryKeys.conversationHistory(requestedSessionId, requestedThreadId);
+    const listElement = messageListRef.current;
+    const previousScrollHeight = listElement?.scrollHeight ?? 0;
+    const previousScrollTop = listElement?.scrollTop ?? 0;
+
+    olderHistoryInFlightRef.current = true;
+    setLoadingOlderHistory(true);
+    try {
+      const response = await authenticatedFetch(
+        `/api/conversations/${requestedThreadId}/messages?limit=${HISTORY_PAGE_SIZE}&before_id=${oldestMessageId}`,
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          publicErrorMessage(payload.detail, "Unable to load older messages."),
+        );
+      }
+      if (!Array.isArray(payload)) {
+        throw new Error("The server returned an invalid conversation history page.");
+      }
+
+      const olderMessages = payload as ChatMessage[];
+      const currentCached = queryClient.getQueryData<ChatMessage[]>(historyKey) ?? [];
+      const knownIds = new Set(
+        currentCached
+          .map((message) => message.id)
+          .filter((id): id is number => typeof id === "number"),
+      );
+      const uniqueOlderMessages = olderMessages.filter(
+        (message) => message.id === undefined || !knownIds.has(message.id),
+      );
+      const mergedMessages = [...uniqueOlderMessages, ...currentCached];
+
+      queryClient.setQueryData<ChatMessage[]>(historyKey, mergedMessages);
+      if (threadId === requestedThreadId && querySessionId === requestedSessionId) {
+        setMessages(mergedMessages);
+      }
+      setHasOlderHistory(olderMessages.length === HISTORY_PAGE_SIZE);
+
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          if (!listElement || !listElement.isConnected) return;
+          listElement.scrollTop =
+            previousScrollTop + (listElement.scrollHeight - previousScrollHeight);
+        });
+      });
+    } catch (historyError) {
+      setError(
+        historyError instanceof Error
+          ? historyError.message
+          : "Unable to load older messages.",
+      );
+    } finally {
+      olderHistoryInFlightRef.current = false;
+      setLoadingOlderHistory(false);
+    }
   }
 
   async function shareConversation(conversation: Conversation) {
@@ -815,7 +893,7 @@ function App() {
   }
 
   async function removeConversation(conversation: Conversation) {
-    if (submitInFlightRef.current || uploadInFlightRef.current) return;
+    if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
     if (!window.confirm(`Delete "${conversation.name}"? This cannot be undone.`)) return;
 
     try {
@@ -860,7 +938,7 @@ function App() {
   }
 
   function newChat() {
-    if (submitInFlightRef.current || uploadInFlightRef.current) return;
+    if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
     // A new chat is a local draft. Persist it only when the first message or
     // attachment is submitted, avoiding empty conversation rows on every click.
     setThreadId(null);
@@ -1606,6 +1684,18 @@ function App() {
                 isNearBottomRef.current = distanceFromBottom <= 120;
               }}
             >
+              {hasOlderHistory && (
+                <div className="history-load-older-wrap">
+                  <button
+                    type="button"
+                    className="history-load-older"
+                    onClick={loadOlderHistory}
+                    disabled={loadingOlderHistory || loading || uploadingFiles}
+                  >
+                    {loadingOlderHistory ? "Loading older messages…" : "Load older messages"}
+                  </button>
+                </div>
+              )}
               {messages.map((message, index) => <Message key={`${message.role}-${message.id ?? index}`} message={message} />)}
               {loading && !messages[messages.length - 1]?.metadata?.streaming && (
                 <div className="message-row assistant">
