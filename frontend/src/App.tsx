@@ -1407,7 +1407,6 @@ function App() {
                       label: `Project + Repository: ${repository.repository_full_name}`,
                     })),
                   ]}
-                  disabled={assistantRepositoriesQuery.isLoading}
                   onChange={(value) => {
                     if (submitInFlightRef.current || uploadInFlightRef.current) return;
                     const hadPendingFiles = pendingFiles.length > 0;
