@@ -17,12 +17,11 @@ os.chdir(BACKEND_ROOT)
 
 from app.db.base import Base
 from app.db import models as _models  # noqa: F401
-from app.services.rag import rag_documents
+from app.services.rag import rag_documents  # noqa: F401
 
 target_metadata = MetaData()
 for table in Base.metadata.tables.values():
     table.to_metadata(target_metadata)
-rag_documents.to_metadata(target_metadata)
 
 # The application baseline explicitly owns this legacy table; keeping it in
 # metadata prevents autogenerate from proposing its removal.

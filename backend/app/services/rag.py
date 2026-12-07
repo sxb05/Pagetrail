@@ -7,6 +7,7 @@ from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, Tex
 from pgvector.sqlalchemy import Vector
 
 from app.core.config import settings
+from app.db.base import Base
 from app.db.identity import set_connection_user_id
 from app.db.session import engine, init_db
 from app.db.models import Conversation, ProjectMember
@@ -32,7 +33,7 @@ def _get_embeddings():
 
 EMBEDDING_DIM = 3072
 
-metadata = MetaData()
+metadata = Base.metadata
 rag_documents = Table(
     "rag_documents",
     metadata,
