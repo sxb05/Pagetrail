@@ -54,13 +54,16 @@ type MessageMetadata = {
   workflow_type?: string;
   read_only?: boolean;
   run_id?: number;
+  streaming?: boolean;
   sources?: MessageSource[];
 };
 type ChatMessage = {
+  id?: number;
   role: "user" | "assistant";
   content: string;
   metadata?: MessageMetadata;
 };
+const HISTORY_PAGE_SIZE = 100;
 type AssistantProject = { id: number; name: string };
 type AssistantRepository = { id: number; repository_full_name: string };
 type UploadedDoc = {
@@ -371,6 +374,8 @@ function App() {
   const [nextChatProjectId, setNextChatProjectId] = useState<number | null>(null);
   const [nextChatRepositoryId, setNextChatRepositoryId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hasOlderHistory, setHasOlderHistory] = useState(false);
+  const [loadingOlderHistory, setLoadingOlderHistory] = useState(false);
   const [input, setInput] = useState(() => {
     if (window.location.pathname === "/app") {
       return new URLSearchParams(window.location.search).get("prompt") || "";
@@ -399,6 +404,18 @@ function App() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const logoutInProgressRef = useRef(false);
+  const submitInFlightRef = useRef(false);
+  const uploadInFlightRef = useRef(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const olderHistoryInFlightRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
 
   const toggleSidebar = () => {
     setSidebarOpen((prev) => {
@@ -503,7 +520,7 @@ function App() {
     queryFn: ({ signal }) =>
       fetchJson<ChatMessage[]>(
         authenticatedFetch,
-        `/api/conversations/${threadId}/messages`,
+        `/api/conversations/${threadId}/messages?limit=${HISTORY_PAGE_SIZE}`,
         signal,
         "Unable to load conversation history.",
       ),
@@ -524,7 +541,10 @@ function App() {
   });
 
   useEffect(() => {
-    if (historyQuery.data !== undefined) setMessages(historyQuery.data);
+    if (historyQuery.data !== undefined && !submitInFlightRef.current) {
+      setMessages(historyQuery.data);
+      setHasOlderHistory(historyQuery.data.length >= HISTORY_PAGE_SIZE);
+    }
   }, [historyQuery.data]);
 
   useEffect(() => {
@@ -752,6 +772,7 @@ function App() {
     if (!bottomRef.current) return;
     const isThreadSwitch = lastScrolledThreadRef.current !== threadId;
     lastScrolledThreadRef.current = threadId;
+    if (!isThreadSwitch && !isNearBottomRef.current) return;
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     bottomRef.current.scrollIntoView({
       behavior: isThreadSwitch || reduceMotion ? "auto" : "smooth",
@@ -777,6 +798,7 @@ function App() {
           : "Personal";
 
   function selectConversation(id: string) {
+    if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
     setThreadId(id);
     if (window.innerWidth <= 720) {
       closeSidebar();
@@ -786,6 +808,77 @@ function App() {
     setPendingFiles([]);
     setMessages([]);
     setUploadedDocuments([]);
+  }
+
+  async function loadOlderHistory() {
+    if (
+      !threadId ||
+      !querySessionId ||
+      !messages.length ||
+      !messages[0].id ||
+      olderHistoryInFlightRef.current ||
+      !hasOlderHistory
+    ) return;
+
+    const requestedThreadId = threadId;
+    const requestedSessionId = querySessionId;
+    const oldestMessageId = messages[0].id;
+    const historyKey = queryKeys.conversationHistory(requestedSessionId, requestedThreadId);
+    const listElement = messageListRef.current;
+    const previousScrollHeight = listElement?.scrollHeight ?? 0;
+    const previousScrollTop = listElement?.scrollTop ?? 0;
+
+    olderHistoryInFlightRef.current = true;
+    setLoadingOlderHistory(true);
+    try {
+      const response = await authenticatedFetch(
+        `/api/conversations/${requestedThreadId}/messages?limit=${HISTORY_PAGE_SIZE}&before_id=${oldestMessageId}`,
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          publicErrorMessage(payload.detail, "Unable to load older messages."),
+        );
+      }
+      if (!Array.isArray(payload)) {
+        throw new Error("The server returned an invalid conversation history page.");
+      }
+
+      const olderMessages = payload as ChatMessage[];
+      const currentCached = queryClient.getQueryData<ChatMessage[]>(historyKey) ?? [];
+      const knownIds = new Set(
+        currentCached
+          .map((message) => message.id)
+          .filter((id): id is number => typeof id === "number"),
+      );
+      const uniqueOlderMessages = olderMessages.filter(
+        (message) => message.id === undefined || !knownIds.has(message.id),
+      );
+      const mergedMessages = [...uniqueOlderMessages, ...currentCached];
+
+      queryClient.setQueryData<ChatMessage[]>(historyKey, mergedMessages);
+      if (threadId === requestedThreadId && querySessionId === requestedSessionId) {
+        setMessages(mergedMessages);
+      }
+      setHasOlderHistory(olderMessages.length === HISTORY_PAGE_SIZE);
+
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          if (!listElement || !listElement.isConnected) return;
+          listElement.scrollTop =
+            previousScrollTop + (listElement.scrollHeight - previousScrollHeight);
+        });
+      });
+    } catch (historyError) {
+      setError(
+        historyError instanceof Error
+          ? historyError.message
+          : "Unable to load older messages.",
+      );
+    } finally {
+      olderHistoryInFlightRef.current = false;
+      setLoadingOlderHistory(false);
+    }
   }
 
   async function shareConversation(conversation: Conversation) {
@@ -800,36 +893,55 @@ function App() {
   }
 
   async function removeConversation(conversation: Conversation) {
+    if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
     if (!window.confirm(`Delete "${conversation.name}"? This cannot be undone.`)) return;
-    const response = await authenticatedFetch(`/api/conversations/${conversation.thread_id}`, { method: "DELETE" });
-    if (!response.ok) {
-      setError("Unable to delete this conversation.");
-      return;
-    }
-    updateConversations((current) =>
-      current.filter((item) => item.thread_id !== conversation.thread_id),
-    );
-    if (querySessionId) {
-      queryClient.removeQueries({
-        queryKey: queryKeys.conversationHistory(querySessionId, conversation.thread_id),
+
+    try {
+      const response = await authenticatedFetch(`/api/conversations/${conversation.thread_id}`, {
+        method: "DELETE",
       });
-      queryClient.removeQueries({
-        queryKey: queryKeys.conversationAttachments(querySessionId, conversation.thread_id),
-      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const fallback = response.status >= 500
+          ? `The server could not delete this conversation (HTTP ${response.status}). Check the backend logs.`
+          : response.status === 404
+            ? "This conversation no longer exists or is not accessible."
+            : `Unable to delete this conversation (HTTP ${response.status}).`;
+        throw new Error(publicErrorMessage(data.detail, fallback));
+      }
+
+      updateConversations((current) =>
+        current.filter((item) => item.thread_id !== conversation.thread_id),
+      );
+      if (querySessionId) {
+        queryClient.removeQueries({
+          queryKey: queryKeys.conversationHistory(querySessionId, conversation.thread_id),
+        });
+        queryClient.removeQueries({
+          queryKey: queryKeys.conversationAttachments(querySessionId, conversation.thread_id),
+        });
+      }
+      if (threadId === conversation.thread_id) {
+        setThreadId(null);
+        setMessages([]);
+        setUploadedDocuments([]);
+        setPendingFiles([]);
+      }
+      setOpenMenuId(null);
+    } catch (deleteError) {
+      setError(
+        deleteError instanceof Error
+          ? deleteError.message
+          : "Unable to delete this conversation. Please retry.",
+      );
     }
-    if (threadId === conversation.thread_id) {
-      setThreadId(null);
-      setMessages([]);
-      setUploadedDocuments([]);
-      setPendingFiles([]);
-    }
-    setOpenMenuId(null);
   }
 
-  async function newChat() {
-    const conversation = await createConversationForScope();
-    if (!conversation) return;
-    setThreadId(conversation.thread_id);
+  function newChat() {
+    if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
+    // A new chat is a local draft. Persist it only when the first message or
+    // attachment is submitted, avoiding empty conversation rows on every click.
+    setThreadId(null);
     setMessages([]);
     setUploadedDocuments([]);
     setPendingFiles([]);
@@ -840,6 +952,7 @@ function App() {
   }
 
   function handleFileSelection(event: React.ChangeEvent<HTMLInputElement>) {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     const selectedFiles = Array.from(event.target.files || []);
     if (!selectedFiles.length) return;
 
@@ -879,83 +992,97 @@ function App() {
   }
 
   function handleRemovePendingFile(indexToRemove: number) {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     setPendingFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
     if (fileRef.current) fileRef.current.value = "";
   }
 
   function handleClearPendingFiles() {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     setPendingFiles([]);
     if (fileRef.current) fileRef.current.value = "";
   }
 
   async function handleUploadFiles() {
-    if (!pendingFiles.length || uploadingFiles) return;
+    if (
+      !pendingFiles.length ||
+      uploadInFlightRef.current ||
+      submitInFlightRef.current
+    ) return;
+
+    uploadInFlightRef.current = true;
+    setUploadingFiles(true);
     setError("");
 
-    let activeThread = threadId;
-    if (!activeThread) {
-      const conversation = await createConversationForScope();
-      if (!conversation) return;
-      activeThread = conversation.thread_id;
-      setThreadId(activeThread);
-    }
+    try {
+      let activeThread = threadId;
+      if (!activeThread) {
+        const conversation = await createConversationForScope();
+        if (!conversation) return;
+        activeThread = conversation.thread_id;
+        setThreadId(activeThread);
+      }
 
-    setUploadingFiles(true);
-    const successfullyUploaded: UploadedDoc[] = [];
-    const failedFileNames: string[] = [];
+      const filesToUpload = [...pendingFiles];
+      const successfullyUploaded: UploadedDoc[] = [];
+      const failedFileNames: string[] = [];
 
-    for (const file of pendingFiles) {
-      const form = new FormData();
-      form.append("file", file);
-      try {
-        const response = await authenticatedFetch(`/api/conversations/${activeThread}/files`, {
-          method: "POST",
-          body: form,
-        });
+      for (const file of filesToUpload) {
+        const form = new FormData();
+        form.append("file", file);
+        try {
+          const response = await authenticatedFetch(`/api/conversations/${activeThread}/files`, {
+            method: "POST",
+            body: form,
+          });
 
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(
-            publicErrorMessage(
-              errorData.detail,
-              `Failed to upload "${file.name}".`,
-            ),
-          );
+          if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(
+              publicErrorMessage(
+                errorData.detail,
+                `Failed to upload "${file.name}".`,
+              ),
+            );
+          }
+
+          const data = await response.json();
+          successfullyUploaded.push({
+            filename: data.filename || file.name,
+            num_chunks: data.num_chunks,
+            size: file.size,
+          });
+        } catch (uploadError) {
+          failedFileNames.push(file.name);
+          setError(uploadError instanceof Error ? uploadError.message : `Failed to upload "${file.name}".`);
         }
-
-        const data = await response.json();
-        successfullyUploaded.push({
-          filename: data.filename || file.name,
-          num_chunks: data.num_chunks,
-          size: file.size,
-        });
-      } catch (uploadError) {
-        failedFileNames.push(file.name);
-        setError(uploadError instanceof Error ? uploadError.message : `Failed to upload "${file.name}".`);
       }
-    }
 
-    if (successfullyUploaded.length > 0) {
-      setUploadedDocuments((prev) => {
-        const existingSet = new Set(prev.map((d) => d.filename));
-        const newlyAdded = successfullyUploaded.filter((d) => !existingSet.has(d.filename));
-        return [...prev, ...newlyAdded];
-      });
-      if (querySessionId) {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.conversationAttachments(querySessionId, activeThread),
+      if (successfullyUploaded.length > 0) {
+        setUploadedDocuments((prev) => {
+          const existingSet = new Set(prev.map((d) => d.filename));
+          const newlyAdded = successfullyUploaded.filter((d) => !existingSet.has(d.filename));
+          return [...prev, ...newlyAdded];
         });
+        if (querySessionId) {
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.conversationAttachments(querySessionId, activeThread),
+          });
+        }
       }
-    }
 
-    if (failedFileNames.length === 0) {
-      setPendingFiles([]);
-    } else {
-      setPendingFiles((prev) => prev.filter((f) => failedFileNames.includes(f.name)));
+      if (failedFileNames.length === 0) {
+        setPendingFiles([]);
+      } else {
+        setPendingFiles((prev) => prev.filter((f) => failedFileNames.includes(f.name)));
+      }
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Unable to upload files.");
+    } finally {
+      uploadInFlightRef.current = false;
+      setUploadingFiles(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
-
-    setUploadingFiles(false);
-    if (fileRef.current) fileRef.current.value = "";
   }
 
   async function handleRemoveUploadedDocument(filename: string) {
@@ -983,38 +1110,173 @@ function App() {
   async function submitMessage(event?: FormEvent) {
     event?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || loading || uploadingFiles) return;
+    if (
+      !trimmed ||
+      submitInFlightRef.current ||
+      uploadInFlightRef.current ||
+      loading ||
+      uploadingFiles ||
+      (threadId !== null && historyQuery.isFetching)
+    ) return;
 
-    let activeThread = threadId;
-    if (!activeThread) {
-      const conversation = await createConversationForScope();
-      if (!conversation) return;
-      activeThread = conversation.thread_id;
-      if (querySessionId) {
-        queryClient.setQueryData<ChatMessage[]>(
-          queryKeys.conversationHistory(querySessionId, activeThread),
-          [],
-        );
-      }
-      setThreadId(activeThread);
-    }
-
-    setError("");
-    setInput("");
-    setMessages((current) => [...current, { role: "user", content: trimmed }]);
+    // React state updates are asynchronous. Lock synchronously so repeated
+    // Enter presses/clicks cannot create multiple conversations while awaiting
+    // POST /api/conversations.
+    submitInFlightRef.current = true;
     setLoading(true);
 
+    let activeThread = threadId;
+    let historyKey: ReturnType<typeof queryKeys.conversationHistory> | null = null;
     try {
-      const response = await authenticatedFetch("/api/chat", {
+      if (!activeThread) {
+        const conversation = await createConversationForScope();
+        if (!conversation) return;
+        activeThread = conversation.thread_id;
+        if (querySessionId) {
+          historyKey = queryKeys.conversationHistory(querySessionId, activeThread);
+          queryClient.setQueryData<ChatMessage[]>(historyKey, []);
+        }
+        setThreadId(activeThread);
+      } else if (querySessionId) {
+        historyKey = queryKeys.conversationHistory(querySessionId, activeThread);
+      }
+
+      setError("");
+      setInput("");
+      const userMessage: ChatMessage = { role: "user", content: trimmed };
+      const placeholderAssistant: ChatMessage = {
+        role: "assistant",
+        content: "",
+        metadata: { streaming: true },
+      };
+      setMessages((current) => [...current, userMessage, placeholderAssistant]);
+
+      const abortController = new AbortController();
+      streamAbortRef.current = abortController;
+
+      const response = await authenticatedFetch("/api/chat/stream", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
         body: JSON.stringify({ thread_id: activeThread, message: trimmed, model }),
+        signal: abortController.signal,
       });
-      const data = await response.json();
+
       if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
         throw new Error(publicErrorMessage(data.detail, "Something went wrong."));
       }
-      setMessages((current) => [...current, data]);
+      if (!response.body) {
+        throw new Error("Streaming response body is unavailable.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalAssistantMessage: ChatMessage | null = null;
+      let streamErrorMessage: string | null = null;
+
+      const processSseFrame = (rawFrame: string) => {
+        const lines = rawFrame.split(/\r?\n/);
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+        if (!dataLines.length) return;
+        const payloadText = dataLines.join("\n");
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(payloadText) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (eventName === "meta") {
+          setMessages((current) => {
+            if (!current.length) return current;
+            const next = [...current];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant") {
+              next[next.length - 1] = {
+                ...last,
+                metadata: {
+                  ...(last.metadata ?? {}),
+                  workflow_type: typeof payload.workflow_type === "string" ? payload.workflow_type : undefined,
+                  read_only: typeof payload.read_only === "boolean" ? payload.read_only : undefined,
+                  run_id: typeof payload.run_id === "number" ? payload.run_id : undefined,
+                  streaming: true,
+                },
+              };
+            }
+            return next;
+          });
+        } else if (eventName === "delta") {
+          const deltaText = typeof payload.text === "string" ? payload.text : "";
+          if (!deltaText) return;
+          setMessages((current) => {
+            if (!current.length) return current;
+            const next = [...current];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant") {
+              next[next.length - 1] = {
+                ...last,
+                content: `${last.content}${deltaText}`,
+              };
+            }
+            return next;
+          });
+        } else if (eventName === "done") {
+          finalAssistantMessage = {
+            role: "assistant",
+            content: typeof payload.content === "string" ? payload.content : "",
+            metadata: (payload.metadata as MessageMetadata | undefined) ?? {},
+          };
+        } else if (eventName === "error") {
+          streamErrorMessage = publicErrorMessage(payload.detail, "Unable to generate a response. Please try again.");
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          if (frame.trim()) processSseFrame(frame);
+        }
+      }
+      if (buffer.trim()) {
+        processSseFrame(buffer);
+      }
+
+      if (streamErrorMessage) {
+        throw new Error(streamErrorMessage);
+      }
+      if (!finalAssistantMessage) {
+        throw new Error("The response stream ended unexpectedly. Please try again.");
+      }
+
+      const confirmedAssistant = finalAssistantMessage;
+      setMessages((current) => {
+        if (!current.length) return [userMessage, confirmedAssistant];
+        const next = [...current];
+        next[next.length - 1] = confirmedAssistant;
+        return next;
+      });
+      if (historyKey) {
+        queryClient.setQueryData<ChatMessage[]>(
+          historyKey,
+          (current) => [...(current ?? []), userMessage, confirmedAssistant],
+        );
+      }
       updateConversations((current) =>
         current.map((conversation) =>
           conversation.thread_id === activeThread
@@ -1022,14 +1284,20 @@ function App() {
             : conversation,
         ),
       );
-      if (querySessionId) {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.conversationHistory(querySessionId, activeThread),
-        });
-      }
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Unable to send message.");
+      setMessages((current) => {
+        if (current.length >= 2 && current[current.length - 1]?.role === "assistant" && current[current.length - 2]?.role === "user") {
+          return current.slice(0, -2);
+        }
+        return current;
+      });
+      setInput((current) => current || trimmed);
+      if (!(submitError instanceof DOMException && submitError.name === "AbortError")) {
+        setError(submitError instanceof Error ? submitError.message : "Unable to send message.");
+      }
     } finally {
+      streamAbortRef.current = null;
+      submitInFlightRef.current = false;
       setLoading(false);
     }
   }
@@ -1138,7 +1406,7 @@ function App() {
       <aside className={`sidebar ${sidebarOpen ? "sidebar--open" : "sidebar--closed"}`}>
         <div className="sidebar-header">
           <div className="sidebar-top">
-            <button className="brand" onClick={newChat} aria-label="Start a new chat">
+            <button className="brand" onClick={newChat} aria-label="Start a new chat" disabled={loading || uploadingFiles}>
               <span className="brand-mark"><BrandLogo size={18} /></span>
               <span>Pagetrail</span>
             </button>
@@ -1166,7 +1434,7 @@ function App() {
             activeValue={route === "app" ? "assistant" : route}
             onSelect={(value) => navigate(value === "assistant" ? "/app" : `/${value}`)}
           />
-          <button className="new-chat" onClick={newChat}>
+          <button className="new-chat" onClick={newChat} disabled={loading || uploadingFiles}>
             <Plus size={17} /> New chat <span className="shortcut">Ctrl K</span>
           </button>
           <div className="sidebar-search">
@@ -1181,11 +1449,12 @@ function App() {
             {conversations.length === 0 && <p className="empty-history">Your recent conversations will appear here.</p>}
             {conversations.map((conversation) => (
               <div key={conversation.thread_id} className={`history-item ${conversation.thread_id === threadId ? "active" : ""}`}>
-                <button className="history-select" onClick={() => selectConversation(conversation.thread_id)}>
+                <button className="history-select" onClick={() => selectConversation(conversation.thread_id)} disabled={loading || uploadingFiles}>
                   <MessageSquare size={15} /><span>{conversation.name}</span>
                 </button>
                 <button
                   className="history-menu-button"
+                  disabled={loading || uploadingFiles}
                   aria-label={`Actions for ${conversation.name}`}
                   aria-expanded={openMenuId === conversation.thread_id}
                   onClick={(event) => {
@@ -1295,6 +1564,7 @@ function App() {
               <GlideSelect
                 className="assistant-scope-select"
                 ariaLabel="New chat project context"
+                disabled={loading || uploadingFiles}
                 value={nextChatProjectId === null ? "personal" : String(nextChatProjectId)}
                 options={[
                   { value: "personal", label: "Personal context" },
@@ -1304,6 +1574,7 @@ function App() {
                   })),
                 ]}
                 onChange={(value) => {
+                  if (submitInFlightRef.current || uploadInFlightRef.current) return;
                   const nextProject = value === "personal" ? null : Number(value);
                   const hadPendingFiles = pendingFiles.length > 0;
                   setNextChatProjectId(nextProject);
@@ -1328,6 +1599,7 @@ function App() {
                 <GlideSelect
                   className="assistant-scope-select"
                   ariaLabel="Repository for new chats"
+                  disabled={loading || uploadingFiles || assistantRepositoriesQuery.isLoading}
                   value={nextChatRepositoryId === null ? "project-only" : String(nextChatRepositoryId)}
                   options={[
                     {
@@ -1343,8 +1615,8 @@ function App() {
                       label: `Project + Repository: ${repository.repository_full_name}`,
                     })),
                   ]}
-                  disabled={assistantRepositoriesQuery.isLoading}
                   onChange={(value) => {
+                    if (submitInFlightRef.current || uploadInFlightRef.current) return;
                     const hadPendingFiles = pendingFiles.length > 0;
                     setNextChatRepositoryId(value === "project-only" ? null : Number(value));
                     if (threadId !== null) {
@@ -1402,9 +1674,30 @@ function App() {
               </div>
             </div>
           ) : (
-            <div className="message-list">
-              {messages.map((message, index) => <Message key={`${message.role}-${index}`} message={message} />)}
-              {loading && (
+            <div
+              ref={messageListRef}
+              className="message-list"
+              onScroll={() => {
+                const el = messageListRef.current;
+                if (!el) return;
+                const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                isNearBottomRef.current = distanceFromBottom <= 120;
+              }}
+            >
+              {hasOlderHistory && (
+                <div className="history-load-older-wrap">
+                  <button
+                    type="button"
+                    className="history-load-older"
+                    onClick={loadOlderHistory}
+                    disabled={loadingOlderHistory || loading || uploadingFiles}
+                  >
+                    {loadingOlderHistory ? "Loading older messages…" : "Load older messages"}
+                  </button>
+                </div>
+              )}
+              {messages.map((message, index) => <Message key={`${message.role}-${message.id ?? index}`} message={message} />)}
+              {loading && !messages[messages.length - 1]?.metadata?.streaming && (
                 <div className="message-row assistant">
                   <div className="assistant-avatar"><BrandLogo size={15} /></div>
                   <LatticeLoader label="Pagetrail is thinking" />
@@ -1527,6 +1820,7 @@ function App() {
               <button
                 type="button"
                 className="composer-button"
+                disabled={loading || uploadingFiles}
                 onClick={() => fileRef.current?.click()}
                 aria-label="Attach documents"
                 title="Attach documents"
@@ -1543,7 +1837,7 @@ function App() {
                 type="submit"
                 className={`send-button ${input.trim() ? "send-button--ready" : ""}`}
                 aria-label="Send message"
-                disabled={!input.trim() || loading || uploadingFiles}
+                disabled={!input.trim() || loading || uploadingFiles || (threadId !== null && historyQuery.isFetching)}
               >
                 <ArrowUp size={17} />
               </button>
@@ -1594,7 +1888,13 @@ function Message({ message }: { message: ChatMessage }) {
       {isUser ? <div className="avatar message-avatar">s</div> : <div className="assistant-avatar"><BrandLogo size={15} /></div>}
       <div className="message-content">
         <div className="message-role">{isUser ? "You" : "Pagetrail"}</div>
-        {isUser ? <div className="message-text">{message.content}</div> : <AssistantText content={message.content} />}
+        {isUser ? (
+          <div className="message-text">{message.content}</div>
+        ) : message.metadata?.streaming && !message.content ? (
+          <LatticeLoader label="Pagetrail is generating" />
+        ) : (
+          <AssistantText content={message.content} />
+        )}
         {!isUser && (workflowLabel || sources.length > 0) && (
           <div className="assistant-evidence">
             {workflowLabel && (

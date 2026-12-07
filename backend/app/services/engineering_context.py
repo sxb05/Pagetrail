@@ -79,6 +79,49 @@ def authorize_project_repository(
     return AuthorizedRepository(project, repository, installation_id)
 
 
+def authorize_conversation_access(
+    db: Session,
+    conversation: Conversation,
+    user: User,
+) -> None:
+    """Validate conversation ownership scope without loading project content.
+
+    History and attachment reads only need access control. They should not
+    assemble tasks, milestones, notes, document metadata, or repository scan
+    evidence just to return persisted messages.
+    """
+    context_type = conversation.context_type
+
+    if context_type == "personal":
+        if conversation.project_id is not None or conversation.repository_id is not None:
+            raise HTTPException(status_code=409, detail="Conversation context is inconsistent.")
+        return
+
+    if context_type == "project":
+        if conversation.project_id is None or conversation.repository_id is not None:
+            raise HTTPException(status_code=409, detail="Conversation context is inconsistent.")
+        get_project(db, conversation.project_id, user)
+        return
+
+    if context_type == "repository":
+        if conversation.project_id is None or conversation.repository_id is None:
+            raise HTTPException(status_code=409, detail="Repository context is unavailable.")
+        authorized = authorize_project_repository(
+            db,
+            project_id=conversation.project_id,
+            repository_id=conversation.repository_id,
+            user=user,
+        )
+        if (
+            conversation.repository_full_name
+            and conversation.repository_full_name != authorized.repository.repository_full_name
+        ):
+            raise HTTPException(status_code=409, detail="Repository context has changed.")
+        return
+
+    raise HTTPException(status_code=409, detail="Conversation context is unavailable.")
+
+
 def _safe_context_text(value: str | None, *, limit: int) -> str:
     if not value:
         return ""

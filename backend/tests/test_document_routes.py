@@ -27,7 +27,6 @@ def doc_test_env(monkeypatch):
     rag.metadata.create_all(bind=test_engine)
 
     monkeypatch.setattr(db_session, "engine", test_engine)
-    monkeypatch.setattr(chat_route, "engine", test_engine)
     monkeypatch.setattr(rag, "engine", test_engine)
 
     TestSessionLocal = sessionmaker(
@@ -95,6 +94,7 @@ def doc_test_env(monkeypatch):
         yield {
             "user_a": UserResponse(id=user_a.id, username=user_a.username),
             "user_b": UserResponse(id=user_b.id, username=user_b.username),
+            "db": db,
         }
 
     rag.metadata.drop_all(bind=test_engine)
@@ -104,7 +104,7 @@ def doc_test_env(monkeypatch):
 
 def test_list_files_for_owner(doc_test_env):
     user_a = doc_test_env["user_a"]
-    files = chat_route.list_files("thread-alice", user_a)
+    files = chat_route.list_files("thread-alice", user_a, db=doc_test_env["db"])
     filenames = {f["filename"] for f in files}
     assert filenames == {"alice_notes.pdf", "summary.txt"}
 
@@ -116,28 +116,28 @@ def test_list_files_for_owner(doc_test_env):
 def test_user_cannot_list_other_users_files(doc_test_env):
     user_a = doc_test_env["user_a"]
     with pytest.raises(HTTPException) as exc_info:
-        chat_route.list_files("thread-bob", user_a)
+        chat_route.list_files("thread-bob", user_a, db=doc_test_env["db"])
     assert exc_info.value.status_code == 404
 
 
 def test_delete_file_for_owner(doc_test_env):
     user_a = doc_test_env["user_a"]
-    result = chat_route.delete_file("thread-alice", "summary.txt", user_a)
+    result = chat_route.delete_file("thread-alice", "summary.txt", user_a, db=doc_test_env["db"])
     assert result == {"deleted": True}
 
-    remaining_files = chat_route.list_files("thread-alice", user_a)
+    remaining_files = chat_route.list_files("thread-alice", user_a, db=doc_test_env["db"])
     assert [f["filename"] for f in remaining_files] == ["alice_notes.pdf"]
 
 
 def test_user_cannot_delete_other_users_file(doc_test_env):
     user_a = doc_test_env["user_a"]
     with pytest.raises(HTTPException) as exc_info:
-        chat_route.delete_file("thread-bob", "bob_secret.docx", user_a)
+        chat_route.delete_file("thread-bob", "bob_secret.docx", user_a, db=doc_test_env["db"])
     assert exc_info.value.status_code == 404
 
     # Bob's file still intact
     user_b = doc_test_env["user_b"]
-    bob_files = chat_route.list_files("thread-bob", user_b)
+    bob_files = chat_route.list_files("thread-bob", user_b, db=doc_test_env["db"])
     assert [f["filename"] for f in bob_files] == ["bob_secret.docx"]
 
 

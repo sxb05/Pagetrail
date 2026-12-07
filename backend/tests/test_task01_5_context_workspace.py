@@ -17,8 +17,10 @@ from app.db.base import Base
 from app.db.models import (
     AgentRun,
     AgentRunStatus,
+    ChatMessage,
     Conversation,
     GitHubRepositorySyncState,
+    LongTermMemory,
     IntegrationConnection,
     IntegrationProvider,
     IntegrationRepository,
@@ -58,10 +60,8 @@ def workspace_env(monkeypatch, tmp_path):
     app.dependency_overrides[auth_route.get_db] = override_db
     monkeypatch.setattr(db_session, "engine", engine)
     monkeypatch.setattr(db_session, "SessionLocal", SessionFactory)
-    monkeypatch.setattr(chat_route, "engine", engine)
     monkeypatch.setattr(rag, "engine", engine)
     monkeypatch.setattr(rag, "set_connection_user_id", lambda _conn, _uid: None)
-    monkeypatch.setattr(chat_route, "set_connection_user_id", lambda _conn, _uid: None)
 
     vector = [0.01] * rag.EMBEDDING_DIM
     monkeypatch.setattr(
@@ -89,7 +89,7 @@ def _register_and_login(client: TestClient, username: str) -> tuple[dict[str, st
     return {"Authorization": f"Bearer {login.json()['access_token']}"}, user_id
 
 
-def test_revoked_membership_blocks_history_and_attachments_and_manipulated_context(workspace_env):
+def test_revoked_membership_blocks_history_and_attachments_and_manipulated_context(workspace_env, monkeypatch):
     client, SessionFactory = workspace_env
     alice_headers, alice_id = _register_and_login(client, "alice_ctx")
     bob_headers, bob_id = _register_and_login(client, "bob_ctx")
@@ -119,9 +119,17 @@ def test_revoked_membership_blocks_history_and_attachments_and_manipulated_conte
     assert convo_res.status_code == 200
     thread_id = convo_res.json()["thread_id"]
 
-    # Bob can read history & attachments while a member
+    # History and attachment reads perform scope authorization without building
+    # the full project prompt (tasks, notes, repository scans, and document metadata).
+    original_resolver = chat_route.resolve_conversation_context
+    monkeypatch.setattr(
+        chat_route,
+        "resolve_conversation_context",
+        lambda *_args, **_kwargs: pytest.fail("History reads must not build full assistant context."),
+    )
     assert client.get(f"/api/conversations/{thread_id}/messages", headers=bob_headers).status_code == 200
     assert client.get(f"/api/conversations/{thread_id}/files", headers=bob_headers).status_code == 200
+    monkeypatch.setattr(chat_route, "resolve_conversation_context", original_resolver)
 
     # Revoke Bob's project membership
     with SessionFactory() as db:
@@ -144,6 +152,70 @@ def test_revoked_membership_blocks_history_and_attachments_and_manipulated_conte
         db.add(bad_convo)
         db.commit()
     assert client.get("/api/conversations/bad-inconsistent-thread/messages", headers=alice_headers).status_code == 409
+
+
+def test_delete_conversation_removes_messages_and_memory(workspace_env):
+    client, SessionFactory = workspace_env
+    headers, user_id = _register_and_login(client, "delete_chat_user")
+    created = client.post("/api/conversations", headers=headers, json={"context_type": "personal"})
+    assert created.status_code == 200
+    thread_id = created.json()["thread_id"]
+
+    with SessionFactory() as db:
+        db.add(
+            ChatMessage(
+                thread_id=thread_id,
+                user_id=user_id,
+                role="user",
+                content="Persisted user message",
+                message_metadata={},
+            )
+        )
+        db.add(
+            LongTermMemory(
+                thread_id=thread_id,
+                user_id=user_id,
+                content="Persisted conversation memory",
+            )
+        )
+        db.commit()
+
+    response = client.delete(f"/api/conversations/{thread_id}", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"deleted": True}
+
+    with SessionFactory() as db:
+        assert db.query(Conversation).filter_by(thread_id=thread_id).first() is None
+        assert db.query(ChatMessage).filter_by(thread_id=thread_id).count() == 0
+        assert db.query(LongTermMemory).filter_by(thread_id=thread_id).count() == 0
+
+
+def test_empty_personal_scope_skips_external_embedding_request(workspace_env, monkeypatch):
+    _client, SessionFactory = workspace_env
+    with SessionFactory() as db:
+        user = User(username="empty_rag_user", password_hash="test-hash")
+        db.add(user)
+        db.flush()
+        user_id = user.id
+        conversation = Conversation(
+            thread_id="empty-rag-thread",
+            user_id=user_id,
+            name="Empty RAG conversation",
+        )
+        db.add(conversation)
+        db.commit()
+
+    def embeddings_must_not_be_called():
+        raise AssertionError("No embedding call should be made for an empty scope.")
+
+    monkeypatch.setattr(rag, "_get_embeddings", embeddings_must_not_be_called)
+    result = rag.retrieve_scoped_documents(
+        "A question without uploaded documents",
+        thread_id="empty-rag-thread",
+        user_id=user_id,
+        context_type="personal",
+    )
+    assert result == "No relevant documents found."
 
 
 def test_project_document_upload_and_scoped_rag_isolation(workspace_env):
@@ -495,5 +567,236 @@ def test_shared_project_member_retrieval_retry_and_general_source_attribution(wo
     assert chat_res.status_code == 200
     sources = chat_res.json()["metadata"]["sources"]
     assert any(src["type"] == "project_document" and src["label"] == "shared_arch.md" for src in sources)
+
+
+def test_rag_skips_embedding_when_scope_is_empty(workspace_env, monkeypatch):
+    client, _ = workspace_env
+    alice_headers, alice_id = _register_and_login(client, "alice_embed_skip")
+    convo = client.post("/api/conversations", headers=alice_headers, json={"context_type": "personal"}).json()
+
+    embed_calls = []
+    vector = [0.01] * rag.EMBEDDING_DIM
+    monkeypatch.setattr(
+        rag,
+        "_get_embeddings",
+        lambda: SimpleNamespace(
+            embed_query=lambda q: (embed_calls.append(q), vector)[1],
+            embed_documents=lambda texts: [vector for _ in texts],
+        ),
+    )
+
+    empty_res = rag.retrieve_scoped_documents(
+        "anything",
+        thread_id=convo["thread_id"],
+        user_id=alice_id,
+        context_type="personal",
+        k=5,
+    )
+    assert empty_res == "No relevant documents found."
+    assert len(embed_calls) == 0
+
+    # Now upload an attachment and verify embedding is called once
+    up = client.post(
+        f"/api/conversations/{convo['thread_id']}/files",
+        headers=alice_headers,
+        files={"file": ("notes.txt", b"Important architecture notes for retrieval.", "text/plain")},
+    )
+    assert up.status_code == 200
+    populated_res = rag.retrieve_scoped_documents(
+        "architecture",
+        thread_id=convo["thread_id"],
+        user_id=alice_id,
+        context_type="personal",
+        k=5,
+    )
+    assert isinstance(populated_res, list)
+    assert len(embed_calls) == 1
+
+
+def test_paginated_history_and_conversation_deletion_with_messages_and_memory(workspace_env):
+    from app.db.models import ChatMessage, LongTermMemory
+
+    client, SessionFactory = workspace_env
+    alice_headers, alice_id = _register_and_login(client, "alice_hist_del")
+    convo = client.post("/api/conversations", headers=alice_headers, json={"context_type": "personal"}).json()
+    thread_id = convo["thread_id"]
+
+    with SessionFactory() as db:
+        for i in range(5):
+            db.add(
+                ChatMessage(
+                    thread_id=thread_id,
+                    user_id=alice_id,
+                    role="user" if i % 2 == 0 else "assistant",
+                    content=f"msg-{i}",
+                )
+            )
+        db.add(LongTermMemory(thread_id=thread_id, user_id=alice_id, content="Prefers concise summaries"))
+        db.commit()
+
+    latest_two = client.get(
+        f"/api/conversations/{thread_id}/messages?limit=2",
+        headers=alice_headers,
+    ).json()
+    assert [m["content"] for m in latest_two] == ["msg-3", "msg-4"]
+
+    older_two = client.get(
+        f"/api/conversations/{thread_id}/messages?limit=2&before_id={latest_two[0]['id']}",
+        headers=alice_headers,
+    ).json()
+    assert [m["content"] for m in older_two] == ["msg-1", "msg-2"]
+
+    del_res = client.delete(f"/api/conversations/{thread_id}", headers=alice_headers)
+    assert del_res.status_code == 200
+    assert del_res.json() == {"deleted": True}
+
+    with SessionFactory() as db:
+        assert db.query(Conversation).filter_by(thread_id=thread_id).first() is None
+        assert db.query(ChatMessage).filter_by(thread_id=thread_id).count() == 0
+        assert db.query(LongTermMemory).filter_by(thread_id=thread_id).count() == 0
+
+
+def _parse_sse_events(body: str) -> list[tuple[str, dict]]:
+    import json
+
+    events = []
+    for raw_frame in body.split("\n\n"):
+        if not raw_frame.strip():
+            continue
+        ev = "message"
+        data_lines = []
+        for line in raw_frame.splitlines():
+            if line.startswith("event:"):
+                ev = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if data_lines:
+            events.append((ev, json.loads("\n".join(data_lines))))
+    return events
+
+
+def test_chat_stream_delivers_incremental_deltas_persists_once_and_preserves_sources(
+    workspace_env, monkeypatch
+):
+    import sys
+    from types import ModuleType
+    from app.db.models import ChatMessage
+
+    client, SessionFactory = workspace_env
+    alice_headers, _ = _register_and_login(client, "alice_stream")
+    convo = client.post("/api/conversations", headers=alice_headers, json={"context_type": "personal"}).json()
+    thread_id = convo["thread_id"]
+
+    up = client.post(
+        f"/api/conversations/{thread_id}/files",
+        headers=alice_headers,
+        files={"file": ("stream_spec.md", b"# Stream Spec\nPagetrail streams tokens via SSE.", "text/markdown")},
+    )
+    assert up.status_code == 200
+
+    monkeypatch.setattr(chat_route, "validate_user_input", lambda value: value.strip())
+    monkeypatch.setattr(chat_route, "contains_jailbreak", lambda _text: False)
+    monkeypatch.setattr(chat_route, "sanitize_assistant_output", lambda text: text)
+    monkeypatch.setattr(engineering_context, "contains_jailbreak", lambda _text: False)
+
+    class FakeStreamingAgent:
+        def stream(self, _state, config, stream_mode=None):
+            assert config["configurable"]["conversation_thread_id"] == thread_id
+            # Ignored tool-node / tool-call chunks must not leak into user deltas
+            yield ("messages", (SimpleNamespace(content="secret tool", tool_call_chunks=[{"id": "1"}]), {"langgraph_node": "chatbot"}))
+            yield ("messages", (SimpleNamespace(content="tool output"), {"langgraph_node": "tools"}))
+            yield ("messages", (SimpleNamespace(content="Hello "), {"langgraph_node": "chatbot"}))
+            yield ("messages", (SimpleNamespace(content="world!"), {"langgraph_node": "chatbot"}))
+            yield ("values", {"messages": [SimpleNamespace(type="ai", content="Hello world!")], "specialist_result": {}})
+
+    agent_module = ModuleType("app.services.agent")
+    setattr(agent_module, "get_agent", lambda _model: FakeStreamingAgent())
+    monkeypatch.setitem(sys.modules, "app.services.agent", agent_module)
+
+    res = client.post(
+        "/api/chat/stream",
+        headers=alice_headers,
+        json={"thread_id": thread_id, "message": "What is in stream_spec.md?"},
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse_events(res.text)
+    deltas = [payload["text"] for name, payload in events if name == "delta"]
+    assert deltas == ["Hello ", "world!"]
+    done_payload = next(payload for name, payload in events if name == "done")
+    assert done_payload["content"] == "Hello world!"
+    assert any(s["label"] == "stream_spec.md" for s in done_payload["metadata"]["sources"])
+
+    with SessionFactory() as db:
+        rows = db.query(ChatMessage).filter_by(thread_id=thread_id).order_by(ChatMessage.id.asc()).all()
+        assert [(r.role, r.content) for r in rows] == [
+            ("user", "What is in stream_spec.md?"),
+            ("assistant", "Hello world!"),
+        ]
+
+
+def test_chat_stream_error_does_not_persist_partial_or_duplicate_messages_on_retry(
+    workspace_env, monkeypatch
+):
+    import sys
+    from types import ModuleType
+    from app.db.models import ChatMessage
+
+    client, SessionFactory = workspace_env
+    alice_headers, _ = _register_and_login(client, "alice_stream_retry")
+    convo = client.post("/api/conversations", headers=alice_headers, json={"context_type": "personal"}).json()
+    thread_id = convo["thread_id"]
+
+    monkeypatch.setattr(chat_route, "validate_user_input", lambda value: value.strip())
+    monkeypatch.setattr(chat_route, "contains_jailbreak", lambda _text: False)
+    monkeypatch.setattr(chat_route, "sanitize_assistant_output", lambda text: text)
+    monkeypatch.setattr(engineering_context, "contains_jailbreak", lambda _text: False)
+
+    fail_flag = {"fail": True}
+
+    class FlakyStreamingAgent:
+        def stream(self, _state, config, stream_mode=None):
+            yield ("messages", (SimpleNamespace(content="Partial "), {"langgraph_node": "chatbot"}))
+            if fail_flag["fail"]:
+                raise RuntimeError("upstream Gemini disconnect")
+            yield ("messages", (SimpleNamespace(content="complete answer."), {"langgraph_node": "chatbot"}))
+            yield ("values", {"messages": [SimpleNamespace(type="ai", content="Partial complete answer.")], "specialist_result": {}})
+
+    agent_module = ModuleType("app.services.agent")
+    setattr(agent_module, "get_agent", lambda _model: FlakyStreamingAgent())
+    monkeypatch.setitem(sys.modules, "app.services.agent", agent_module)
+
+    first_res = client.post(
+        "/api/chat/stream",
+        headers=alice_headers,
+        json={"thread_id": thread_id, "message": "Retryable question"},
+    )
+    assert first_res.status_code == 200
+    first_events = _parse_sse_events(first_res.text)
+    assert any(name == "error" for name, _ in first_events)
+    assert not any(name == "done" for name, _ in first_events)
+
+    with SessionFactory() as db:
+        assert db.query(ChatMessage).filter_by(thread_id=thread_id).count() == 0
+
+    fail_flag["fail"] = False
+    retry_res = client.post(
+        "/api/chat/stream",
+        headers=alice_headers,
+        json={"thread_id": thread_id, "message": "Retryable question"},
+    )
+    assert retry_res.status_code == 200
+    retry_events = _parse_sse_events(retry_res.text)
+    done_payload = next(payload for name, payload in retry_events if name == "done")
+    assert done_payload["content"] == "Partial complete answer."
+
+    with SessionFactory() as db:
+        rows = db.query(ChatMessage).filter_by(thread_id=thread_id).order_by(ChatMessage.id.asc()).all()
+        assert [(r.role, r.content) for r in rows] == [
+            ("user", "Retryable question"),
+            ("assistant", "Partial complete answer."),
+        ]
+
+
 
 
