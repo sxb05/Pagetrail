@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, List
 from uuid import uuid4
 from functools import lru_cache
-from sqlalchemy import Column, Integer, MetaData, String, Table, Text, and_, delete, exists, insert, or_, select
+from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, Text, and_, delete, exists, insert, or_, select
 from pgvector.sqlalchemy import Vector
 
 from app.core.config import settings
@@ -38,9 +38,39 @@ rag_documents = Table(
     metadata,
     Column("id", String(36), primary_key=True),
     Column("thread_id", String(255), nullable=True, index=True),
-    Column("user_id", Integer, nullable=True, index=True),
-    Column("project_id", Integer, nullable=True, index=True),
-    Column("repository_id", Integer, nullable=True, index=True),
+    Column(
+        "user_id",
+        Integer,
+        ForeignKey(
+            "users.id",
+            name="fk_rag_documents_user_id_users",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+        index=True,
+    ),
+    Column(
+        "project_id",
+        Integer,
+        ForeignKey(
+            "projects.id",
+            name="fk_rag_documents_project_id_projects",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+        index=True,
+    ),
+    Column(
+        "repository_id",
+        Integer,
+        ForeignKey(
+            "integration_repositories.id",
+            name="fk_rag_documents_repository_id_integration_repositories",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
+        index=True,
+    ),
     Column("source_type", String(50), nullable=False, server_default="conversation_attachment", index=True),
     Column("source_id", String(255), nullable=True),
     Column("commit_sha", String(64), nullable=True, index=True),
