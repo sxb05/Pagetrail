@@ -739,6 +739,7 @@ async def upload_file(
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
     _authorize_persisted_conversation(thread_id, current_user, db)
+    user_id = current_user.id
     # Release the read-only authorization transaction before file parsing and
     # external embedding calls. The RAG writer owns its own short transaction.
     db.rollback()
@@ -765,7 +766,7 @@ async def upload_file(
         result = add_document_to_vector_store(
             str(destination),
             thread_id,
-            user_id=current_user.id,
+            user_id=user_id,
             original_filename=original_name,
         )
         result["size"] = len(contents)

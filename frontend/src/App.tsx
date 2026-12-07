@@ -862,6 +862,7 @@ function App() {
   }
 
   function handleFileSelection(event: React.ChangeEvent<HTMLInputElement>) {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     const selectedFiles = Array.from(event.target.files || []);
     if (!selectedFiles.length) return;
 
@@ -901,11 +902,13 @@ function App() {
   }
 
   function handleRemovePendingFile(indexToRemove: number) {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     setPendingFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
     if (fileRef.current) fileRef.current.value = "";
   }
 
   function handleClearPendingFiles() {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     setPendingFiles([]);
     if (fileRef.current) fileRef.current.value = "";
   }
@@ -1022,7 +1025,8 @@ function App() {
       submitInFlightRef.current ||
       uploadInFlightRef.current ||
       loading ||
-      uploadingFiles
+      uploadingFiles ||
+      (threadId !== null && historyQuery.isFetching)
     ) return;
 
     // React state updates are asynchronous. Lock synchronously so repeated
@@ -1362,6 +1366,7 @@ function App() {
                   })),
                 ]}
                 onChange={(value) => {
+                  if (submitInFlightRef.current || uploadInFlightRef.current) return;
                   const nextProject = value === "personal" ? null : Number(value);
                   const hadPendingFiles = pendingFiles.length > 0;
                   setNextChatProjectId(nextProject);
@@ -1404,6 +1409,7 @@ function App() {
                   ]}
                   disabled={assistantRepositoriesQuery.isLoading}
                   onChange={(value) => {
+                    if (submitInFlightRef.current || uploadInFlightRef.current) return;
                     const hadPendingFiles = pendingFiles.length > 0;
                     setNextChatRepositoryId(value === "project-only" ? null : Number(value));
                     if (threadId !== null) {
@@ -1603,7 +1609,7 @@ function App() {
                 type="submit"
                 className={`send-button ${input.trim() ? "send-button--ready" : ""}`}
                 aria-label="Send message"
-                disabled={!input.trim() || loading || uploadingFiles}
+                disabled={!input.trim() || loading || uploadingFiles || (threadId !== null && historyQuery.isFetching)}
               >
                 <ArrowUp size={17} />
               </button>
