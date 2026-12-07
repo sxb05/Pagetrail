@@ -664,14 +664,14 @@ database, use the explicit backward-compatible initializer below. It requires
 `ALEMBIC_DATABASE_URL` and refuses remote database hosts. See `MIGRATIONS.md`
 for the baseline and production procedure.
 
-The engineering-assistant context change adds Alembic revision
-`006_assistant_context`; apply it through the manually dispatched
-**Controlled Database Migrations** workflow on `main` before deploying the
-corresponding application version. The workflow requires the exact confirmation
-`APPLY-006`, performs a read-only revision-aware schema preflight, upgrades to
-revision 006, and verifies the result. Application startup and normal Render
-deployments do not apply migrations. See `MIGRATIONS.md` for the protected
-environment setup and rollout procedure.
+The scoped RAG workspace change adds Alembic revision
+`007_rag_scope` (building on `006_assistant_context`); apply it through the
+manually dispatched **Controlled Database Migrations** workflow on `main`
+before deploying the corresponding application version. The workflow requires
+the exact confirmation `APPLY-007`, performs a read-only revision-aware schema
+preflight, upgrades to revision 007, and verifies the result. Application
+startup and normal Render deployments do not apply migrations. See
+`MIGRATIONS.md` for the protected environment setup and rollout procedure.
 
 **Windows PowerShell:**
 

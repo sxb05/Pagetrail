@@ -156,8 +156,8 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
     : organizationsQuery.error ?? projectsQuery.error ?? metricsQuery.error;
   const loading = isProjectRoute
     ? (!projectQuery.data && projectQuery.isPending) ||
-      (!tasksQuery.data && tasksQuery.isPending) ||
-      (!milestonesQuery.data && milestonesQuery.isPending)
+    (!tasksQuery.data && tasksQuery.isPending) ||
+    (!milestonesQuery.data && milestonesQuery.isPending)
     : !projectsQuery.data && projectsQuery.isPending;
   const isRefreshing = isProjectRoute
     ? projectQuery.isFetching || tasksQuery.isFetching || milestonesQuery.isFetching
@@ -546,6 +546,9 @@ function Knowledge({
   sessionId: string;
   authenticatedFetch: Props["authenticatedFetch"];
 }) {
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadSuccess, setUploadSuccess] = useState("");
   const documentsQuery = useQuery({
     queryKey: queryKeys.projectDocuments(sessionId, projectId),
     queryFn: ({ signal }) =>
@@ -568,12 +571,57 @@ function Knowledge({
       ),
     staleTime: queryTimes.meetingNotes,
   });
+
+  const handleProjectDocumentUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    setUploadError("");
+    setUploadSuccess("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await authenticatedFetch(`/api/projects/${projectId}/documents/upload`, {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error((data as { detail?: string }).detail || "Unable to upload project document.");
+      }
+      setUploadSuccess(`Indexed "${file.name}" for project conversations.`);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.projectDocuments(sessionId, projectId),
+      });
+    } catch (cause) {
+      setUploadError(cause instanceof Error ? cause.message : "Unable to upload project document.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const documents = documentsQuery.data ?? [];
   const notes = notesQuery.data ?? [];
   const loadError = documentsQuery.error ?? notesQuery.error;
   return (
     <section className="operations-panel">
-      <h2>Project knowledge</h2>
+      <div className="operations-panel-header">
+        <h2>Project knowledge</h2>
+        <label className="operations-primary" style={{ cursor: uploading ? "wait" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px", padding: "7px 12px", borderRadius: "8px", fontSize: "13px", fontWeight: 600 }}>
+          <Plus size={15} />
+          <span>{uploading ? "Indexing…" : "Upload document"}</span>
+          <input
+            type="file"
+            accept=".pdf,.docx,.txt,.md"
+            disabled={uploading}
+            onChange={(event) => void handleProjectDocumentUpload(event)}
+            hidden
+          />
+        </label>
+      </div>
+      {uploadSuccess && <div className="integrations-banner integrations-banner--success">{uploadSuccess}</div>}
+      {uploadError && <div className="operations-error integrations-banner">{uploadError}</div>}
       {loadError ? (
         <p className="operations-error" role="alert">
           {getErrorMessage(loadError, "Unable to load project knowledge.")}
@@ -851,6 +899,7 @@ function Integrations({
       setBusyAction(null);
     }
   };
+
   const handleRemoveRepo = async (repoAssociation: ConnectedRepository) => {
     setBusyAction(`unlink-${repoAssociation.id}`);
     setError("");
@@ -870,6 +919,32 @@ function Integrations({
       setStatusMessage(`Removed ${repoAssociation.repository_full_name} from ${project.name}.`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to remove repository.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleIndexRepo = async (repo: ConnectedRepository) => {
+    if (busyAction === `index-${repo.id}`) return;
+    setBusyAction(`index-${repo.id}`);
+    setError("");
+    setStatusMessage("");
+    try {
+      const response = await authenticatedFetch(
+        `/api/projects/${project.id}/integrations/github/repositories/${repo.id}/index`,
+        { method: "POST" },
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error((data as { detail?: string }).detail || `Failed to index ${repo.repository_full_name}.`);
+      }
+      setStatusMessage(
+        data.already_indexed
+          ? `${repo.repository_full_name} is already indexed at commit ${String(data.commit_sha || "").slice(0, 7)} (${data.num_chunks} chunks).`
+          : `Indexed ${repo.repository_full_name} at commit ${String(data.commit_sha || "").slice(0, 7)} (${data.num_chunks} chunks).`,
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Repository code indexing failed.");
     } finally {
       setBusyAction(null);
     }
@@ -1004,6 +1079,15 @@ function Integrations({
                     >
                       <RefreshCw size={14} className={isSyncing ? "spin-icon" : ""} />
                       {isSyncing ? "Syncing…" : "Sync now"}
+                    </button>
+                    <button
+                      type="button"
+                      className="integrations-link-btn"
+                      onClick={() => void handleIndexRepo(repo)}
+                      disabled={busyAction !== null || isSyncing}
+                    >
+                      <GitBranch size={14} />
+                      {busyAction === `index-${repo.id}` ? "Indexing…" : "Index code"}
                     </button>
                     <button
                       type="button"

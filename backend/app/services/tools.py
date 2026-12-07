@@ -1,10 +1,9 @@
-
 from langchain_tavily import TavilySearch
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from app.core.config import settings
 from app.db.session import save_memory, search_memory
-from app.services.rag import retrieve_documents
+from app.services.rag import retrieve_scoped_documents
 
 
 def _get_request_identity(runtime: ToolRuntime) -> tuple[str, int]:
@@ -20,6 +19,33 @@ def _get_request_identity(runtime: ToolRuntime) -> tuple[str, int]:
         raise ValueError("Missing authenticated user context.")
 
     return thread_id, user_id
+
+
+def _get_request_scope(runtime: ToolRuntime) -> dict[str, object]:
+    thread_id, user_id = _get_request_identity(runtime)
+    configurable = runtime.config.get("configurable", {})
+    context_type = configurable.get("context_type") or "personal"
+    if context_type not in {"personal", "project", "repository"}:
+        raise ValueError("Invalid conversation context scope.")
+
+    project_id = configurable.get("project_id")
+    repository_id = configurable.get("repository_id")
+    if context_type in {"project", "repository"} and (
+        isinstance(project_id, bool) or not isinstance(project_id, int)
+    ):
+        raise ValueError("Missing authorized project scope.")
+    if context_type == "repository" and (
+        isinstance(repository_id, bool) or not isinstance(repository_id, int)
+    ):
+        raise ValueError("Missing authorized repository scope.")
+
+    return {
+        "thread_id": thread_id,
+        "user_id": user_id,
+        "context_type": context_type,
+        "project_id": project_id,
+        "repository_id": repository_id,
+    }
 
 
 @tool
@@ -54,13 +80,15 @@ def search_uploaded_documents(
     runtime: ToolRuntime,
     k: int = 5,
 ):
-    """Search uploaded documents belonging to the authenticated conversation."""
-    thread_id, user_id = _get_request_identity(runtime)
-
-    return retrieve_documents(
+    """Search authorized documents and indexed repository files for the current conversation scope."""
+    scope = _get_request_scope(runtime)
+    return retrieve_scoped_documents(
         query,
-        thread_id,
-        user_id,
+        thread_id=str(scope["thread_id"]),
+        user_id=int(scope["user_id"]),  # type: ignore[arg-type]
+        context_type=str(scope["context_type"]),
+        project_id=scope["project_id"],  # type: ignore[arg-type]
+        repository_id=scope["repository_id"],  # type: ignore[arg-type]
         k=k,
     )
 

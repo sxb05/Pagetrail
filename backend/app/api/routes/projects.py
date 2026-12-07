@@ -1,11 +1,17 @@
+import hashlib
+import logging
+import os
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.api.routes.auth import CurrentUser, get_db
+from app.services.rag import index_project_document
 from app.db.models import (
     AgentApproval,
     AgentRun,
@@ -807,3 +813,92 @@ def list_project_documents(
 ):
     get_project(db, project_id, current_user)
     return db.query(ProjectDocument).filter_by(project_id=project_id).offset(offset).limit(limit).all()
+
+
+_MAX_PROJECT_DOC_BYTES = 10 * 1024 * 1024
+_PROJECT_DOC_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+
+
+@router.post("/api/projects/{project_id}/documents/upload", response_model=ProjectDocumentResponse, status_code=status.HTTP_201_CREATED)
+async def upload_project_document(
+    project_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    file: UploadFile = File(...),
+):
+    get_project(db, project_id, current_user)
+
+    original_name = Path(file.filename or "document").name[:255]
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in _PROJECT_DOC_EXTENSIONS:
+        await file.close()
+        raise HTTPException(status_code=400, detail="Upload a PDF, DOCX, TXT, or MD file.")
+
+    temp_path: str | None = None
+    try:
+        contents = await file.read(_MAX_PROJECT_DOC_BYTES + 1)
+        if not contents:
+            raise HTTPException(status_code=400, detail="The uploaded document is empty.")
+        if len(contents) > _MAX_PROJECT_DOC_BYTES:
+            raise HTTPException(status_code=413, detail="Document must be smaller than 10 MB.")
+
+        checksum = hashlib.sha256(contents).hexdigest()
+        existing = db.query(ProjectDocument).filter_by(project_id=project_id, checksum=checksum).first()
+        if existing is not None and existing.processing_status != DocumentProcessingStatus.FAILED:
+            raise HTTPException(status_code=409, detail="Document checksum already exists for this project.")
+
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(contents)
+            temp_path = tmp.name
+
+        durable_ref = f"postgres://rag_documents/projects/{project_id}/{checksum}"
+        if existing is not None:
+            document = existing
+            document.uploaded_by = current_user.id
+            document.filename = original_name
+            document.storage_path = durable_ref
+            document.mime_type = (file.content_type or "application/octet-stream")[:255]
+            document.file_size = len(contents)
+            document.processing_status = DocumentProcessingStatus.PROCESSING
+        else:
+            document = ProjectDocument(
+                project_id=project_id,
+                uploaded_by=current_user.id,
+                filename=original_name,
+                storage_path=durable_ref,
+                mime_type=(file.content_type or "application/octet-stream")[:255],
+                file_size=len(contents),
+                checksum=checksum,
+                processing_status=DocumentProcessingStatus.PROCESSING,
+            )
+            db.add(document)
+        db.commit()
+        db.refresh(document)
+
+        try:
+            index_project_document(
+                project_id=project_id,
+                document_id=document.id,
+                file_path=temp_path,
+                user_id=current_user.id,
+                original_filename=original_name,
+            )
+            document.processing_status = DocumentProcessingStatus.COMPLETED
+            db.commit()
+            db.refresh(document)
+            return document
+        except Exception:
+            logging.getLogger(__name__).exception("Project document indexing failed for doc %s", document.id)
+            document.processing_status = DocumentProcessingStatus.FAILED
+            db.commit()
+            raise HTTPException(
+                status_code=422,
+                detail="Unable to index project document. Please try a different file.",
+            ) from None
+    finally:
+        await file.close()
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass

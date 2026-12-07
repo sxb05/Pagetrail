@@ -576,3 +576,43 @@ def disconnect_github_integration(
     db.delete(connection)
     db.commit()
 
+
+
+
+@router.post(
+    "/api/projects/{project_id}/integrations/github/repositories/{repository_id}/index",
+)
+async def index_project_repository_code(
+    project_id: int,
+    repository_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.engineering_context import authorize_project_repository
+    from app.services.rag import index_repository_snapshot_to_rag
+    from app.services.repository_tools import fetch_repository_snapshot
+    from app.services.scan_deadline import ScanDeadline
+
+    require_project_manager(db, project_id, current_user)
+    authorized = authorize_project_repository(
+        db,
+        project_id=project_id,
+        repository_id=repository_id,
+        user=current_user,
+    )
+    deadline = ScanDeadline.start(25.0)
+    snapshot = await fetch_repository_snapshot(
+        repository_id=authorized.repository.id,
+        owner=authorized.repository.owner,
+        name=authorized.repository.name,
+        installation_id=authorized.installation_id,
+        default_branch=authorized.repository.default_branch,
+        deadline=deadline,
+    )
+    return index_repository_snapshot_to_rag(
+        project_id=project_id,
+        repository_id=authorized.repository.id,
+        commit_sha=snapshot.commit_sha,
+        files=snapshot.files,
+        user_id=current_user.id,
+    )

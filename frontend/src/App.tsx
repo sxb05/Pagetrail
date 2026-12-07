@@ -43,7 +43,13 @@ type Conversation = {
   repository_id?: number | null;
   repository_full_name?: string | null;
 };
-type MessageSource = { label: string; url: string };
+type MessageSource = {
+  type?: string;
+  label: string;
+  url?: string | null;
+  source_id?: string | null;
+  commit_sha?: string | null;
+};
 type MessageMetadata = {
   workflow_type?: string;
   read_only?: boolean;
@@ -566,10 +572,10 @@ function App() {
   const createConversationForScope = async (): Promise<Conversation | null> => {
     const payload = nextChatRepositoryId !== null && nextChatProjectId !== null
       ? {
-          context_type: "repository",
-          project_id: nextChatProjectId,
-          repository_id: nextChatRepositoryId,
-        }
+        context_type: "repository",
+        project_id: nextChatProjectId,
+        repository_id: nextChatRepositoryId,
+      }
       : nextChatProjectId !== null
         ? { context_type: "project", project_id: nextChatProjectId }
         : { context_type: "personal" };
@@ -740,21 +746,34 @@ function App() {
     }
   }, [route, isLoggedIn, navigate]);
 
+  const lastScrolledThreadRef = useRef<string | null>(null);
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+    if (!bottomRef.current) return;
+    const isThreadSwitch = lastScrolledThreadRef.current !== threadId;
+    lastScrolledThreadRef.current = threadId;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current.scrollIntoView({
+      behavior: isThreadSwitch || reduceMotion ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [messages, loading, threadId]);
 
   const activeProject = activeConversation?.project_id
     ? assistantProjectsQuery.data?.find((project) => project.id === activeConversation.project_id)
     : undefined;
   const currentContextLabel = !threadId
-    ? "Not started"
+    ? nextChatProjectId === null
+      ? "Personal (new chat)"
+      : nextChatRepositoryId === null
+        ? `Project: ${assistantProjectsQuery.data?.find((p) => p.id === nextChatProjectId)?.name || `#${nextChatProjectId}`} (new chat)`
+        : `Project + Repository: ${assistantRepositoriesQuery.data?.find((r) => r.id === nextChatRepositoryId)?.repository_full_name || `#${nextChatRepositoryId}`} (new chat)`
     : !activeConversation
       ? "Loading conversation context"
       : activeConversation.context_type === "repository"
-        ? activeConversation.repository_full_name || "Linked repository"
+        ? `Project + Repository: ${activeProject?.name ? `${activeProject.name} / ` : ""}${activeConversation.repository_full_name || "Linked repository"}`
         : activeConversation.context_type === "project"
-          ? activeProject?.name || "Project workspace"
+          ? `Project: ${activeProject?.name || "Project workspace"}`
           : "Personal";
 
   function selectConversation(id: string) {
@@ -1285,12 +1304,25 @@ function App() {
                   })),
                 ]}
                 onChange={(value) => {
-                  setNextChatProjectId(value === "personal" ? null : Number(value));
+                  const nextProject = value === "personal" ? null : Number(value);
+                  const hadPendingFiles = pendingFiles.length > 0;
+                  setNextChatProjectId(nextProject);
                   setNextChatRepositoryId(null);
+                  if (threadId !== null) {
+                    setThreadId(null);
+                    setMessages([]);
+                    setUploadedDocuments([]);
+                    setPendingFiles([]);
+                    setError(
+                      hadPendingFiles
+                        ? "Switched to a new chat for the selected scope. Pending attachments were cleared; your draft message was kept."
+                        : "",
+                    );
+                  }
                 }}
                 size="sm"
                 menuWidth={240}
-                placeholder="Personal context"
+                placeholder="Personal"
               />
               {nextChatProjectId !== null && (
                 <GlideSelect
@@ -1298,22 +1330,47 @@ function App() {
                   ariaLabel="Repository for new chats"
                   value={nextChatRepositoryId === null ? "project-only" : String(nextChatRepositoryId)}
                   options={[
-                    { value: "project-only", label: "Project only" },
+                    {
+                      value: "project-only",
+                      label:
+                        !assistantRepositoriesQuery.isLoading &&
+                          (assistantRepositoriesQuery.data ?? []).length === 0
+                          ? "Project only (no linked repos)"
+                          : "Project only",
+                    },
                     ...(assistantRepositoriesQuery.data ?? []).map((repository) => ({
                       value: String(repository.id),
-                      label: repository.repository_full_name,
+                      label: `Project + Repository: ${repository.repository_full_name}`,
                     })),
                   ]}
                   disabled={assistantRepositoriesQuery.isLoading}
                   onChange={(value) => {
+                    const hadPendingFiles = pendingFiles.length > 0;
                     setNextChatRepositoryId(value === "project-only" ? null : Number(value));
+                    if (threadId !== null) {
+                      setThreadId(null);
+                      setMessages([]);
+                      setUploadedDocuments([]);
+                      setPendingFiles([]);
+                      setError(
+                        hadPendingFiles
+                          ? "Switched to a new chat for the selected scope. Pending attachments were cleared; your draft message was kept."
+                          : "",
+                      );
+                    }
                   }}
                   size="sm"
-                  menuWidth={240}
+                  menuWidth={280}
                   placeholder="Project only"
                 />
               )}
-              <small>Applies to the next conversation.</small>
+              <small>
+                {nextChatProjectId === null
+                  ? "Personal documents & memory."
+                  : nextChatRepositoryId === null
+                    ? "Project tasks, notes & documents."
+                    : "Project + linked GitHub repository."}
+              </small>
             </div>
             {assistantProjectsQuery.error && (
               <span className="assistant-context-error" role="status">
@@ -1508,13 +1565,28 @@ function Message({ message }: { message: ChatMessage }) {
       : message.metadata?.workflow_type === "issue_triage"
         ? "Issue triage"
         : null;
-  const sources = (message.metadata?.sources ?? []).filter((source) => {
-    try {
-      const url = new URL(source.url);
-      return url.protocol === "https:" && url.hostname === "github.com";
-    } catch {
-      return false;
+  const sources = (message.metadata?.sources ?? []).map((source) => {
+    const rawUrl = source.url || "";
+    let safeHref: string | null = null;
+    let isExternal = false;
+    if (rawUrl.startsWith("/projects/")) {
+      safeHref = rawUrl;
+    } else if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
+          safeHref = rawUrl;
+          isExternal = true;
+        }
+      } catch {
+        safeHref = null;
+      }
     }
+    return {
+      ...source,
+      safeHref,
+      isExternal,
+    };
   });
 
   return (
@@ -1523,19 +1595,36 @@ function Message({ message }: { message: ChatMessage }) {
       <div className="message-content">
         <div className="message-role">{isUser ? "You" : "Pagetrail"}</div>
         {isUser ? <div className="message-text">{message.content}</div> : <AssistantText content={message.content} />}
-        {!isUser && workflowLabel && (
+        {!isUser && (workflowLabel || sources.length > 0) && (
           <div className="assistant-evidence">
-            <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
-            {sources.map((source) => (
-              <a
-                key={`${source.label}-${source.url}`}
-                href={source.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {source.label}
-              </a>
-            ))}
+            {workflowLabel && (
+              <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
+            )}
+            {sources.map((source) => {
+              const displayLabel = source.commit_sha
+                ? `${source.label} (${source.commit_sha.slice(0, 7)})`
+                : source.label;
+              if (source.safeHref) {
+                return (
+                  <a
+                    key={`${source.type || "src"}-${source.label}-${source.safeHref}`}
+                    href={source.safeHref}
+                    target={source.isExternal ? "_blank" : undefined}
+                    rel={source.isExternal ? "noreferrer" : undefined}
+                  >
+                    {displayLabel}
+                  </a>
+                );
+              }
+              return (
+                <span
+                  key={`${source.type || "src"}-${source.label}-${source.source_id || ""}`}
+                  className="assistant-workflow-label"
+                >
+                  {displayLabel}
+                </span>
+              );
+            })}
           </div>
         )}
         {!isUser && (

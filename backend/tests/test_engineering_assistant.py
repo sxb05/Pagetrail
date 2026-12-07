@@ -271,6 +271,7 @@ def test_specialist_chat_records_read_only_run_and_citations(assistant_api, monk
     monkeypatch.setattr(chat_route, "contains_jailbreak", lambda _text: False)
     monkeypatch.setattr(chat_route, "sanitize_assistant_output", lambda text: text)
     monkeypatch.setattr(chat_route, "retrieve_documents", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(chat_route, "retrieve_scoped_documents", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(engineering_context, "contains_jailbreak", lambda _text: False)
 
     class FakeAgent:

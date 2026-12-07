@@ -7,7 +7,13 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    AgentRun,
+    AgentRunStatus,
     Conversation,
+    GitHubCommit,
+    GitHubIssue,
+    GitHubPullRequest,
+    GitHubRepositorySyncState,
     IntegrationConnection,
     IntegrationProvider,
     IntegrationRepository,
@@ -88,7 +94,13 @@ def resolve_conversation_context(
     if context_type == "personal":
         if conversation.project_id is not None or conversation.repository_id is not None:
             raise HTTPException(status_code=409, detail="Conversation context is inconsistent.")
-        return {"type": "personal"}
+        return {
+            "type": "personal",
+            "user_id": user.id,
+            "permitted_scopes": ["personal"],
+            "available_sources": ["conversation_attachments", "personal_memory"],
+            "source_identifiers": {"thread_id": conversation.thread_id},
+        }
 
     if context_type not in {"project", "repository"} or conversation.project_id is None:
         raise HTTPException(status_code=409, detail="Conversation context is unavailable.")
@@ -99,6 +111,23 @@ def resolve_conversation_context(
 
     context: dict[str, Any] = {
         "type": context_type,
+        "user_id": user.id,
+        "permitted_scopes": (
+            ["personal", "project", "repository"]
+            if context_type == "repository"
+            else ["personal", "project"]
+        ),
+        "available_sources": [
+            "conversation_attachments",
+            "project_tasks",
+            "project_milestones",
+            "project_meeting_notes",
+            "project_documents",
+        ],
+        "source_identifiers": {
+            "thread_id": conversation.thread_id,
+            "project_id": project.id,
+        },
         "project": {
             "id": project.id,
             "name": project.name,
@@ -230,6 +259,7 @@ def resolve_conversation_context(
             and conversation.repository_full_name != authorized.repository.repository_full_name
         ):
             raise HTTPException(status_code=409, detail="Repository context has changed.")
+        context["source_identifiers"]["repository_id"] = authorized.repository.id
         context["repository"] = {
             "id": authorized.repository.id,
             "github_repository_id": authorized.repository.github_repository_id,
@@ -239,5 +269,125 @@ def resolve_conversation_context(
             "default_branch": authorized.repository.default_branch,
             "installation_id": authorized.installation_id,
         }
+
+        # Attach bounded repository intelligence scan evidence when available.
+        latest_scan = None
+        candidate_runs = (
+            db.query(AgentRun)
+            .filter(
+                AgentRun.project_id == project.id,
+                AgentRun.status == AgentRunStatus.COMPLETED,
+            )
+            .order_by(AgentRun.id.desc())
+            .limit(20)
+            .all()
+        )
+        for run in candidate_runs:
+            plan = run.execution_plan if isinstance(run.execution_plan, dict) else {}
+            result_data = run.result if isinstance(run.result, dict) else {}
+            if (
+                plan.get("type") == "repository_intelligence_scan"
+                and (
+                    plan.get("repository_id") == authorized.repository.id
+                    or result_data.get("repository_id") == authorized.repository.id
+                )
+            ):
+                latest_scan = run
+                break
+
+        if latest_scan is not None and isinstance(latest_scan.result, dict):
+            scan_res = latest_scan.result
+            findings = []
+            for finding in (scan_res.get("findings") or [])[:10]:
+                if not isinstance(finding, dict):
+                    continue
+                findings.append(
+                    {
+                        "title": _safe_context_text(str(finding.get("title") or ""), limit=200),
+                        "severity": str(finding.get("severity") or ""),
+                        "category": str(finding.get("category") or ""),
+                        "summary": _safe_context_text(str(finding.get("summary") or ""), limit=400),
+                        "file_path": str(finding.get("file_path") or ""),
+                    }
+                )
+            scan_payload = {
+                "run_id": latest_scan.id,
+                "commit_sha": scan_res.get("commit_sha"),
+                "summary": _safe_context_text(str(scan_res.get("summary") or ""), limit=1_200),
+                "findings": findings,
+            }
+            if not contains_jailbreak(json.dumps(scan_payload, ensure_ascii=False)):
+                context["repository_scan"] = scan_payload
+                context["available_sources"].append("repository_scan")
+
+        # Attach bounded synced GitHub activity (issues, PRs, commits) when available.
+        sync_state = (
+            db.query(GitHubRepositorySyncState)
+            .filter_by(
+                integration_connection_id=authorized.repository.integration_connection_id,
+                github_repository_id=authorized.repository.github_repository_id,
+            )
+            .first()
+        )
+        if sync_state is not None:
+            recent_issues = [
+                {
+                    "number": issue.issue_number,
+                    "title": _safe_context_text(issue.title, limit=200),
+                    "state": issue.state,
+                    "url": issue.html_url,
+                }
+                for issue in db.query(GitHubIssue)
+                .filter_by(sync_state_id=sync_state.id, is_deleted=False)
+                .order_by(GitHubIssue.github_updated_at.desc(), GitHubIssue.id.desc())
+                .limit(5)
+                .all()
+            ]
+            recent_prs = [
+                {
+                    "number": pr.pr_number,
+                    "title": _safe_context_text(pr.title, limit=200),
+                    "state": pr.state,
+                    "merged": pr.merged,
+                    "url": pr.html_url,
+                }
+                for pr in db.query(GitHubPullRequest)
+                .filter_by(sync_state_id=sync_state.id)
+                .order_by(GitHubPullRequest.github_updated_at.desc(), GitHubPullRequest.id.desc())
+                .limit(5)
+                .all()
+            ]
+            recent_commits = [
+                {
+                    "sha": commit.sha[:12],
+                    "message": _safe_context_text(commit.message.splitlines()[0] if commit.message else "", limit=200),
+                    "url": commit.html_url,
+                }
+                for commit in db.query(GitHubCommit)
+                .filter_by(sync_state_id=sync_state.id)
+                .order_by(GitHubCommit.committed_at.desc(), GitHubCommit.id.desc())
+                .limit(5)
+                .all()
+            ]
+            sync_payload = {
+                "sync_status": sync_state.sync_status,
+                "last_successful_sync_at": (
+                    sync_state.last_successful_sync_at.isoformat()
+                    if sync_state.last_successful_sync_at
+                    else None
+                ),
+                "counts": {
+                    "issues": sync_state.issue_count,
+                    "pull_requests": sync_state.pull_request_count,
+                    "commits": sync_state.commit_count,
+                    "reviews": sync_state.review_count,
+                },
+                "recent_issues": recent_issues,
+                "recent_pull_requests": recent_prs,
+                "recent_commits": recent_commits,
+            }
+            if not contains_jailbreak(json.dumps(sync_payload, ensure_ascii=False)):
+                context["repository_activity"] = sync_payload
+                context["available_sources"].append("repository_activity")
 
     return context

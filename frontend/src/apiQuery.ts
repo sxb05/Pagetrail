@@ -21,7 +21,22 @@ export async function fetchJson<T>(
 ): Promise<T> {
   const response = await authenticatedFetch(input, { signal });
   if (!response.ok) {
-    throw new ApiResponseError(response.status, fallbackMessage);
+    let message = fallbackMessage;
+    try {
+      const payload = (await response.json()) as { detail?: unknown };
+      if (
+        typeof payload?.detail === "string" &&
+        payload.detail.trim() &&
+        !/postgresql:\/\/|postgres:\/\/|DATABASE_|password|sslmode|supabase\.com:\d+/i.test(
+          payload.detail,
+        )
+      ) {
+        message = payload.detail;
+      }
+    } catch {
+      // Fall back to the caller-provided message when body is not JSON.
+    }
+    throw new ApiResponseError(response.status, message);
   }
   return (await response.json()) as T;
 }

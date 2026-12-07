@@ -24,8 +24,11 @@ export const queryClient = new QueryClient({
       gcTime: 7 * 60_000,
       refetchOnWindowFocus: false,
       retry: (failureCount, error) =>
-        !(error instanceof ApiResponseError && [401, 403].includes(error.status)) &&
-        failureCount < 1,
+        !(
+          error instanceof ApiResponseError &&
+          [400, 401, 403, 404].includes(error.status)
+        ) && failureCount < 2,
+      retryDelay: (attemptIndex) => Math.min(400 * 2 ** attemptIndex, 2000),
     },
     mutations: {
       retry: false,

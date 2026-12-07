@@ -42,11 +42,15 @@ must not run legacy initialization or migrations automatically.
   pull requests, commits, reviews, and sync-run tables.
 - `006_assistant_context` adds persisted context fields to
   conversations and structured metadata to chat messages.
+- `007_rag_scope` makes `rag_documents.thread_id` nullable and adds scoped
+  ownership/source columns (`user_id`, `project_id`, `repository_id`,
+  `source_type`, `source_id`, `commit_sha`), foreign keys, and indexes while
+  preserving existing rows and `vector(3072)` embeddings.
 
 The controlled production workflow targets the exact revision
-`006_assistant_context`. Starting from the reviewed legacy
+`007_rag_scope`. Starting from the reviewed legacy
 baseline, Alembic applies the chain in order. Starting from a known earlier
-revision, it advances only the remaining revisions up to 006.
+revision, it advances only the remaining revisions up to 007.
 
 The baseline has not been stamped against production. The production schema
 was read-only inspected and contains no project operations tables. It also
@@ -117,7 +121,7 @@ python -m alembic -c backend/alembic.ini current
 python -m alembic -c backend/alembic.ini check
 ```
 
-## Production procedure — upgrade through revision 006
+## Production procedure — upgrade through revision 007
 
 1. Export and verify a Supabase backup or point-in-time recovery point.
 2. Configure the GitHub Environment `production-migrations` with required
@@ -129,14 +133,14 @@ python -m alembic -c backend/alembic.ini check
 4. Review the target and migration SQL. The preflight verifies the existing
    production baseline and checks that tables/columns match the recorded
    Alembic revision. It accepts only the known linear states from the
-   unversioned baseline / 001 through 006; unknown revisions, multiple heads,
-   missing expected tables, unexpected future tables, or partial 006 columns
+   unversioned baseline / 001 through 007; unknown revisions, multiple heads,
+   missing expected tables, unexpected future tables, or partial 006/007 schemas
    stop the workflow.
 5. Run the manually dispatched **Controlled Database Migrations** workflow
-   from `main`, and enter the exact confirmation `APPLY-006`.
+   from `main`, and enter the exact confirmation `APPLY-007`.
 6. The workflow executes
-   `alembic upgrade 006_assistant_context`, then asserts that
-   revision 006 is current and runs `alembic check`.
+   `alembic upgrade 007_rag_scope`, then asserts that
+   revision 007 is current and runs `alembic check`.
 7. Inspect the Actions result and confirm the reported database host. Only
    after success should the matching application version be deployed.
 
@@ -152,12 +156,12 @@ $env:PYTHONPATH="backend"
 $env:ALEMBIC_DATABASE_URL="postgresql+psycopg://<migration-user>:<password>@<host>:5432/<database>"
 $env:EXPECTED_DATABASE_HOST="<exact-host>"
 python backend/scripts/verify_migration_target.py
-python -m alembic -c backend/alembic.ini upgrade 006_assistant_context
+python -m alembic -c backend/alembic.ini upgrade 007_rag_scope
 python -m alembic -c backend/alembic.ini current
 python -m alembic -c backend/alembic.ini check
 ```
 
-This applies the remaining revisions in order and stops at 006. It never uses
+This applies the remaining revisions in order and stops at 007. It never uses
 `stamp head`, `stamp 001`, or `Base.metadata.create_all()` as migration
 replacements. Do not run the operator commands against production as a
 shortcut around the protected GitHub Environment.

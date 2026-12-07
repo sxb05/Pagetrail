@@ -121,7 +121,9 @@ def _database_admin_url() -> URL:
 def _connect_args_for(url: URL) -> dict:
     # Bound connection establishment so health checks and API requests do not
     # hang indefinitely when the hosted PostgreSQL service is unreachable.
-    args = {"connect_timeout": 5}
+    # Disable psycopg3 automatic prepared statements so Supabase session/transaction
+    # poolers never fail with DuplicatePreparedStatement.
+    args: dict[str, object] = {"connect_timeout": 8, "prepare_threshold": 0}
     if url.host and url.host not in {"localhost", "127.0.0.1"}:
         args["sslmode"] = "require"
     return args
@@ -130,13 +132,14 @@ def _connect_args_for(url: URL) -> dict:
 admin_database_url = _database_admin_url()
 
 # Ordinary application queries use this engine.
+# Sized for concurrent dashboard/chat queries without exhausting Supabase pooler limits.
 engine = create_engine(
     database_url,
     pool_pre_ping=True,
-    pool_size=2,
-    max_overflow=0,
-    pool_timeout=5,
-    pool_recycle=1800,
+    pool_size=5,
+    max_overflow=5,
+    pool_timeout=15,
+    pool_recycle=300,
     connect_args=_connect_args_for(database_url),
 )
 

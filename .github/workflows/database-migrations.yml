@@ -1,6 +1,6 @@
 name: Controlled Database Migrations
 
-run-name: Controlled migration to Alembic revision 006
+run-name: Controlled migration to Alembic revision 007
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: 'Type APPLY-006 to migrate the approved production schema through engineering assistant context'
+        description: 'Type APPLY-007 to migrate the approved production schema through scoped RAG ownership'
         required: true
         type: string
 
@@ -40,7 +40,7 @@ jobs:
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
-          test "$CONFIRMATION" = "APPLY-006"
+          test "$CONFIRMATION" = "APPLY-007"
 
       - name: Read-only baseline and revision-aware schema preflight
         env:
@@ -50,12 +50,12 @@ jobs:
         run: |
           python backend/scripts/verify_migration_target.py
 
-      - name: Apply migrations through engineering assistant context
+      - name: Apply migrations through scoped RAG ownership
         env:
           PYTHONPATH: backend
           ALEMBIC_DATABASE_URL: ${{ secrets.ALEMBIC_DATABASE_URL }}
         run: |
-          alembic -c backend/alembic.ini upgrade 006_assistant_context
+          alembic -c backend/alembic.ini upgrade 007_rag_scope
 
       - name: Verify exact migration revision and schema
         env:
@@ -65,8 +65,8 @@ jobs:
         run: |
           current_revision="$(alembic -c backend/alembic.ini current)"
           printf '%s\n' "$current_revision"
-          if ! grep -Fq "006_assistant_context" <<< "$current_revision"; then
-            echo "Expected Alembic revision 006_assistant_context after migration."
+          if ! grep -Fq "007_rag_scope" <<< "$current_revision"; then
+            echo "Expected Alembic revision 007_rag_scope after migration."
             exit 1
           fi
           alembic -c backend/alembic.ini check

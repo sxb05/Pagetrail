@@ -63,6 +63,32 @@ REVISION_ORDER = {
     "004_github_integration": 4,
     "005_github_repository_sync": 5,
     "006_assistant_context": 6,
+    "007_rag_scope": 7,
+}
+
+RAG_SCOPE_COLUMN_SPECS = {
+    "user_id": ("integer", True),
+    "project_id": ("integer", True),
+    "repository_id": ("integer", True),
+    "source_type": ("string", False),
+    "source_id": ("string", True),
+    "commit_sha": ("string", True),
+}
+
+RAG_SCOPE_COLUMNS = set(RAG_SCOPE_COLUMN_SPECS)
+
+RAG_SCOPE_REQUIRED_INDEXES = {
+    "ix_rag_documents_user_id",
+    "ix_rag_documents_project_id",
+    "ix_rag_documents_repository_id",
+    "ix_rag_documents_source_type",
+    "ix_rag_documents_commit_sha",
+}
+
+RAG_SCOPE_FOREIGN_KEYS = {
+    ("user_id", "users", "id"),
+    ("project_id", "projects", "id"),
+    ("repository_id", "integration_repositories", "id"),
 }
 
 ASSISTANT_CONVERSATION_COLUMNS = {
@@ -226,8 +252,11 @@ def validate_revision_state(
     integration_connection_columns: set[str],
     conversation_columns: set[str],
     chat_message_columns: set[str],
+    rag_document_columns: dict[str, tuple[str, bool]] | None = None,
+    rag_document_indexes: set[str] | None = None,
+    rag_document_foreign_keys: set[tuple[str, str, str]] | None = None,
 ) -> None:
-    """Fail closed unless the live schema matches a known revision in 001–006."""
+    """Fail closed unless the live schema matches a known revision in 001–007."""
     if current_revision not in REVISION_ORDER:
         raise RuntimeError(
             f"Unknown Alembic revision {current_revision!r}; refusing migration."
@@ -285,6 +314,55 @@ def validate_revision_state(
             "refusing to guess or stamp the database."
         )
 
+    if rag_document_columns is not None:
+        thread_spec = rag_document_columns.get("thread_id")
+        if thread_spec is None:
+            raise RuntimeError("rag_documents.thread_id is missing.")
+        _, thread_nullable = thread_spec
+        actual_scope_columns = set(rag_document_columns) & RAG_SCOPE_COLUMNS
+        if rank >= 7:
+            details = []
+            if not thread_nullable:
+                details.append("rag_documents.thread_id must be nullable at revision 007")
+            for column_name, (expected_type, expected_nullable) in sorted(RAG_SCOPE_COLUMN_SPECS.items()):
+                col_spec = rag_document_columns.get(column_name)
+                if col_spec is None:
+                    details.append(f"missing rag_documents.{column_name}")
+                    continue
+                actual_type, actual_nullable = col_spec
+                if not type_matches(actual_type, expected_type):
+                    details.append(f"rag_documents.{column_name} expected {expected_type}, got {actual_type}")
+                if actual_nullable != expected_nullable:
+                    details.append(
+                        f"rag_documents.{column_name} expected {'nullable' if expected_nullable else 'not nullable'}"
+                    )
+            if rag_document_indexes is not None:
+                missing_indexes = sorted(RAG_SCOPE_REQUIRED_INDEXES - rag_document_indexes)
+                if missing_indexes:
+                    details.append("missing rag_documents indexes: " + ", ".join(missing_indexes))
+            if rag_document_foreign_keys is not None:
+                missing_fks = sorted(RAG_SCOPE_FOREIGN_KEYS - rag_document_foreign_keys)
+                if missing_fks:
+                    details.append(
+                        "missing rag_documents foreign keys: "
+                        + ", ".join(f"{src}->{tbl}.{col}" for src, tbl, col in missing_fks)
+                    )
+            if details:
+                raise RuntimeError(
+                    "Revision 007 is recorded but its schema is incomplete: " + "; ".join(details)
+                )
+        else:
+            if thread_nullable:
+                raise RuntimeError(
+                    "rag_documents.thread_id is nullable before revision 007 is recorded; "
+                    "refusing to guess or stamp the database."
+                )
+            if actual_scope_columns:
+                raise RuntimeError(
+                    "Revision 007 rag_documents columns exist before revision 007 is recorded; "
+                    "refusing to guess or stamp the database."
+                )
+
 
 def main() -> int:
     url_value = os.getenv("ALEMBIC_DATABASE_URL", "").strip()
@@ -341,7 +419,7 @@ def main() -> int:
                     missing_columns.append(f"{table_name}({', '.join(missing)})")
                     continue
                 for column_name, (expected_type, nullable) in required.items():
-                    if expected_type == "vector":
+                    if expected_type == "vector" or column_name == "thread_id":
                         continue
                     catalog_column = rag_catalog_columns[column_name]
                     if catalog_column["nullable"] != nullable:
@@ -481,18 +559,40 @@ def main() -> int:
         chat_message_columns = {
             column["name"] for column in inspector.get_columns("chat_messages", schema="public")
         }
+        rag_document_columns = {
+            column_name: (info["type"], info["nullable"])
+            for column_name, info in rag_catalog_columns.items()
+        }
+        rag_document_indexes = {
+            index["name"]
+            for index in inspector.get_indexes("rag_documents", schema="public")
+            if index.get("name")
+        }
+        rag_document_foreign_keys = {
+            (
+                foreign_key["constrained_columns"][0],
+                foreign_key["referred_table"],
+                foreign_key["referred_columns"][0],
+            )
+            for foreign_key in inspector.get_foreign_keys("rag_documents", schema="public")
+            if len(foreign_key.get("constrained_columns", [])) == 1
+            and len(foreign_key.get("referred_columns", [])) == 1
+        }
         validate_revision_state(
             current_revision,
             existing,
             integration_columns,
             conversation_columns,
             chat_message_columns,
+            rag_document_columns=rag_document_columns,
+            rag_document_indexes=rag_document_indexes,
+            rag_document_foreign_keys=rag_document_foreign_keys,
         )
 
     revision_label = current_revision or "unversioned baseline"
     print(
         f"Migration preflight passed for {url.host}:{url.port or 5432}/{url.database}; "
-        f"schema matches {revision_label} and can advance to 006_assistant_context."
+        f"schema matches {revision_label} and can advance to 007_rag_scope."
     )
     return 0
 

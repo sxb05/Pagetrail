@@ -60,7 +60,7 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     script = ScriptDirectory.from_config(config)
 
     heads = script.get_heads()
-    assert heads == ["006_assistant_context"]
+    assert heads == ["007_rag_scope"]
     assert all(len(revision.revision) <= 32 for revision in script.walk_revisions())
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints
@@ -87,7 +87,7 @@ def test_migration_004_target_validation():
         validate_database_target("sqlite:///local.db", "db.example.com")
 
 
-def test_migration_004_preflight_and_post_verify(tmp_path):
+def test_migration_004_preflight_and_post_verify():
     import pytest
     from sqlalchemy import create_engine, text
     from scripts.verify_migration_004 import run_post_verify, run_preflight

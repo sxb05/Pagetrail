@@ -4483,3 +4483,55 @@ textarea:focus-visible {
     flex-basis: 100%;
   }
 }
+
+
+/* --------------------------------------------------------------------------
+ * UI smoothness & jitter-reduction polish (preserves existing structure)
+ * -------------------------------------------------------------------------- */
+html,
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.sidebar,
+.main-panel {
+  contain: layout style;
+}
+
+.message-list,
+.sidebar-scroll-area,
+.operations-shell {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.prompt-card,
+.project-card,
+.history-item,
+.operations-primary,
+.send-button,
+.icon-button,
+.new-chat,
+.project-tabs button {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.prompt-card,
+.project-card {
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .prompt-card,
+  .project-card,
+  .message-row,
+  .file-preview-card,
+  .document-list-container,
+  .spin-icon {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
