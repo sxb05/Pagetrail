@@ -2,6 +2,7 @@ import os
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import MetaData
 
 from app.db.base import Base
 from app.db import models as _models  # noqa: F401
@@ -65,6 +66,37 @@ def test_alembic_chain_has_one_head_and_rag_table_is_known():
     assert rag_documents.name == "rag_documents"
     assert Base.metadata.tables["task_dependencies"].constraints
 
+
+def test_rag_scope_foreign_keys_match_revision_007():
+    # Mirror backend/alembic/env.py: copy application tables first, then the
+    # separately declared RAG table into the same metadata collection.
+    target_metadata = MetaData()
+    for table in Base.metadata.tables.values():
+        table.to_metadata(target_metadata)
+    rag_documents.to_metadata(target_metadata)
+
+    expected = {
+        "fk_rag_documents_user_id_users": ("user_id", "users.id", "CASCADE"),
+        "fk_rag_documents_project_id_projects": ("project_id", "projects.id", "CASCADE"),
+        "fk_rag_documents_repository_id_integration_repositories": (
+            "repository_id",
+            "integration_repositories.id",
+            "CASCADE",
+        ),
+    }
+    rag_table = target_metadata.tables["rag_documents"]
+    actual = {}
+    for constraint in rag_table.foreign_key_constraints:
+        if constraint.name in expected:
+            assert len(constraint.elements) == 1
+            foreign_key = constraint.elements[0]
+            actual[constraint.name] = (
+                foreign_key.parent.name,
+                foreign_key.target_fullname,
+                foreign_key.ondelete,
+            )
+
+    assert actual == expected
 
 
 def test_migration_004_target_validation():
