@@ -399,6 +399,8 @@ function App() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const logoutInProgressRef = useRef(false);
+  const submitInFlightRef = useRef(false);
+  const uploadInFlightRef = useRef(false);
 
   const toggleSidebar = () => {
     setSidebarOpen((prev) => {
@@ -777,6 +779,7 @@ function App() {
           : "Personal";
 
   function selectConversation(id: string) {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     setThreadId(id);
     if (window.innerWidth <= 720) {
       closeSidebar();
@@ -800,36 +803,55 @@ function App() {
   }
 
   async function removeConversation(conversation: Conversation) {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
     if (!window.confirm(`Delete "${conversation.name}"? This cannot be undone.`)) return;
-    const response = await authenticatedFetch(`/api/conversations/${conversation.thread_id}`, { method: "DELETE" });
-    if (!response.ok) {
-      setError("Unable to delete this conversation.");
-      return;
-    }
-    updateConversations((current) =>
-      current.filter((item) => item.thread_id !== conversation.thread_id),
-    );
-    if (querySessionId) {
-      queryClient.removeQueries({
-        queryKey: queryKeys.conversationHistory(querySessionId, conversation.thread_id),
+
+    try {
+      const response = await authenticatedFetch(`/api/conversations/${conversation.thread_id}`, {
+        method: "DELETE",
       });
-      queryClient.removeQueries({
-        queryKey: queryKeys.conversationAttachments(querySessionId, conversation.thread_id),
-      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const fallback = response.status >= 500
+          ? `The server could not delete this conversation (HTTP ${response.status}). Check the backend logs.`
+          : response.status === 404
+            ? "This conversation no longer exists or is not accessible."
+            : `Unable to delete this conversation (HTTP ${response.status}).`;
+        throw new Error(publicErrorMessage(data.detail, fallback));
+      }
+
+      updateConversations((current) =>
+        current.filter((item) => item.thread_id !== conversation.thread_id),
+      );
+      if (querySessionId) {
+        queryClient.removeQueries({
+          queryKey: queryKeys.conversationHistory(querySessionId, conversation.thread_id),
+        });
+        queryClient.removeQueries({
+          queryKey: queryKeys.conversationAttachments(querySessionId, conversation.thread_id),
+        });
+      }
+      if (threadId === conversation.thread_id) {
+        setThreadId(null);
+        setMessages([]);
+        setUploadedDocuments([]);
+        setPendingFiles([]);
+      }
+      setOpenMenuId(null);
+    } catch (deleteError) {
+      setError(
+        deleteError instanceof Error
+          ? deleteError.message
+          : "Unable to delete this conversation. Please retry.",
+      );
     }
-    if (threadId === conversation.thread_id) {
-      setThreadId(null);
-      setMessages([]);
-      setUploadedDocuments([]);
-      setPendingFiles([]);
-    }
-    setOpenMenuId(null);
   }
 
-  async function newChat() {
-    const conversation = await createConversationForScope();
-    if (!conversation) return;
-    setThreadId(conversation.thread_id);
+  function newChat() {
+    if (submitInFlightRef.current || uploadInFlightRef.current) return;
+    // A new chat is a local draft. Persist it only when the first message or
+    // attachment is submitted, avoiding empty conversation rows on every click.
+    setThreadId(null);
     setMessages([]);
     setUploadedDocuments([]);
     setPendingFiles([]);
@@ -889,73 +911,85 @@ function App() {
   }
 
   async function handleUploadFiles() {
-    if (!pendingFiles.length || uploadingFiles) return;
+    if (
+      !pendingFiles.length ||
+      uploadInFlightRef.current ||
+      submitInFlightRef.current
+    ) return;
+
+    uploadInFlightRef.current = true;
+    setUploadingFiles(true);
     setError("");
 
-    let activeThread = threadId;
-    if (!activeThread) {
-      const conversation = await createConversationForScope();
-      if (!conversation) return;
-      activeThread = conversation.thread_id;
-      setThreadId(activeThread);
-    }
+    try {
+      let activeThread = threadId;
+      if (!activeThread) {
+        const conversation = await createConversationForScope();
+        if (!conversation) return;
+        activeThread = conversation.thread_id;
+        setThreadId(activeThread);
+      }
 
-    setUploadingFiles(true);
-    const successfullyUploaded: UploadedDoc[] = [];
-    const failedFileNames: string[] = [];
+      const filesToUpload = [...pendingFiles];
+      const successfullyUploaded: UploadedDoc[] = [];
+      const failedFileNames: string[] = [];
 
-    for (const file of pendingFiles) {
-      const form = new FormData();
-      form.append("file", file);
-      try {
-        const response = await authenticatedFetch(`/api/conversations/${activeThread}/files`, {
-          method: "POST",
-          body: form,
-        });
+      for (const file of filesToUpload) {
+        const form = new FormData();
+        form.append("file", file);
+        try {
+          const response = await authenticatedFetch(`/api/conversations/${activeThread}/files`, {
+            method: "POST",
+            body: form,
+          });
 
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(
-            publicErrorMessage(
-              errorData.detail,
-              `Failed to upload "${file.name}".`,
-            ),
-          );
+          if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(
+              publicErrorMessage(
+                errorData.detail,
+                `Failed to upload "${file.name}".`,
+              ),
+            );
+          }
+
+          const data = await response.json();
+          successfullyUploaded.push({
+            filename: data.filename || file.name,
+            num_chunks: data.num_chunks,
+            size: file.size,
+          });
+        } catch (uploadError) {
+          failedFileNames.push(file.name);
+          setError(uploadError instanceof Error ? uploadError.message : `Failed to upload "${file.name}".`);
         }
-
-        const data = await response.json();
-        successfullyUploaded.push({
-          filename: data.filename || file.name,
-          num_chunks: data.num_chunks,
-          size: file.size,
-        });
-      } catch (uploadError) {
-        failedFileNames.push(file.name);
-        setError(uploadError instanceof Error ? uploadError.message : `Failed to upload "${file.name}".`);
       }
-    }
 
-    if (successfullyUploaded.length > 0) {
-      setUploadedDocuments((prev) => {
-        const existingSet = new Set(prev.map((d) => d.filename));
-        const newlyAdded = successfullyUploaded.filter((d) => !existingSet.has(d.filename));
-        return [...prev, ...newlyAdded];
-      });
-      if (querySessionId) {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.conversationAttachments(querySessionId, activeThread),
+      if (successfullyUploaded.length > 0) {
+        setUploadedDocuments((prev) => {
+          const existingSet = new Set(prev.map((d) => d.filename));
+          const newlyAdded = successfullyUploaded.filter((d) => !existingSet.has(d.filename));
+          return [...prev, ...newlyAdded];
         });
+        if (querySessionId) {
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.conversationAttachments(querySessionId, activeThread),
+          });
+        }
       }
-    }
 
-    if (failedFileNames.length === 0) {
-      setPendingFiles([]);
-    } else {
-      setPendingFiles((prev) => prev.filter((f) => failedFileNames.includes(f.name)));
+      if (failedFileNames.length === 0) {
+        setPendingFiles([]);
+      } else {
+        setPendingFiles((prev) => prev.filter((f) => failedFileNames.includes(f.name)));
+      }
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Unable to upload files.");
+    } finally {
+      uploadInFlightRef.current = false;
+      setUploadingFiles(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
-
-    setUploadingFiles(false);
-    if (fileRef.current) fileRef.current.value = "";
   }
 
   async function handleRemoveUploadedDocument(filename: string) {
@@ -983,38 +1017,64 @@ function App() {
   async function submitMessage(event?: FormEvent) {
     event?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || loading || uploadingFiles) return;
+    if (
+      !trimmed ||
+      submitInFlightRef.current ||
+      uploadInFlightRef.current ||
+      loading ||
+      uploadingFiles
+    ) return;
 
-    let activeThread = threadId;
-    if (!activeThread) {
-      const conversation = await createConversationForScope();
-      if (!conversation) return;
-      activeThread = conversation.thread_id;
-      if (querySessionId) {
-        queryClient.setQueryData<ChatMessage[]>(
-          queryKeys.conversationHistory(querySessionId, activeThread),
-          [],
-        );
-      }
-      setThreadId(activeThread);
-    }
-
-    setError("");
-    setInput("");
-    setMessages((current) => [...current, { role: "user", content: trimmed }]);
+    // React state updates are asynchronous. Lock synchronously so repeated
+    // Enter presses/clicks cannot create multiple conversations while awaiting
+    // POST /api/conversations.
+    submitInFlightRef.current = true;
     setLoading(true);
 
+    let activeThread = threadId;
+    let historyKey: ReturnType<typeof queryKeys.conversationHistory> | null = null;
     try {
+      if (!activeThread) {
+        const conversation = await createConversationForScope();
+        if (!conversation) return;
+        activeThread = conversation.thread_id;
+        if (querySessionId) {
+          historyKey = queryKeys.conversationHistory(querySessionId, activeThread);
+          queryClient.setQueryData<ChatMessage[]>(historyKey, []);
+        }
+        setThreadId(activeThread);
+      } else if (querySessionId) {
+        historyKey = queryKeys.conversationHistory(querySessionId, activeThread);
+      }
+
+      setError("");
+      setInput("");
+      const userMessage: ChatMessage = { role: "user", content: trimmed };
+      setMessages((current) => [...current, userMessage]);
+      if (historyKey) {
+        queryClient.setQueryData<ChatMessage[]>(
+          historyKey,
+          (current) => [...(current ?? []), userMessage],
+        );
+      }
+
       const response = await authenticatedFetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ thread_id: activeThread, message: trimmed, model }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(publicErrorMessage(data.detail, "Something went wrong."));
       }
-      setMessages((current) => [...current, data]);
+
+      setMessages((current) => [...current, data as ChatMessage]);
+      if (historyKey) {
+        queryClient.setQueryData<ChatMessage[]>(
+          historyKey,
+          (current) => [...(current ?? []), data as ChatMessage],
+        );
+      }
       updateConversations((current) =>
         current.map((conversation) =>
           conversation.thread_id === activeThread
@@ -1022,14 +1082,10 @@ function App() {
             : conversation,
         ),
       );
-      if (querySessionId) {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.conversationHistory(querySessionId, activeThread),
-        });
-      }
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Unable to send message.");
     } finally {
+      submitInFlightRef.current = false;
       setLoading(false);
     }
   }
@@ -1138,7 +1194,7 @@ function App() {
       <aside className={`sidebar ${sidebarOpen ? "sidebar--open" : "sidebar--closed"}`}>
         <div className="sidebar-header">
           <div className="sidebar-top">
-            <button className="brand" onClick={newChat} aria-label="Start a new chat">
+            <button className="brand" onClick={newChat} aria-label="Start a new chat" disabled={loading || uploadingFiles}>
               <span className="brand-mark"><BrandLogo size={18} /></span>
               <span>Pagetrail</span>
             </button>
@@ -1166,7 +1222,7 @@ function App() {
             activeValue={route === "app" ? "assistant" : route}
             onSelect={(value) => navigate(value === "assistant" ? "/app" : `/${value}`)}
           />
-          <button className="new-chat" onClick={newChat}>
+          <button className="new-chat" onClick={newChat} disabled={loading || uploadingFiles}>
             <Plus size={17} /> New chat <span className="shortcut">Ctrl K</span>
           </button>
           <div className="sidebar-search">
@@ -1181,11 +1237,12 @@ function App() {
             {conversations.length === 0 && <p className="empty-history">Your recent conversations will appear here.</p>}
             {conversations.map((conversation) => (
               <div key={conversation.thread_id} className={`history-item ${conversation.thread_id === threadId ? "active" : ""}`}>
-                <button className="history-select" onClick={() => selectConversation(conversation.thread_id)}>
+                <button className="history-select" onClick={() => selectConversation(conversation.thread_id)} disabled={loading || uploadingFiles}>
                   <MessageSquare size={15} /><span>{conversation.name}</span>
                 </button>
                 <button
                   className="history-menu-button"
+                  disabled={loading || uploadingFiles}
                   aria-label={`Actions for ${conversation.name}`}
                   aria-expanded={openMenuId === conversation.thread_id}
                   onClick={(event) => {
@@ -1295,6 +1352,7 @@ function App() {
               <GlideSelect
                 className="assistant-scope-select"
                 ariaLabel="New chat project context"
+                disabled={loading || uploadingFiles}
                 value={nextChatProjectId === null ? "personal" : String(nextChatProjectId)}
                 options={[
                   { value: "personal", label: "Personal context" },
@@ -1328,6 +1386,7 @@ function App() {
                 <GlideSelect
                   className="assistant-scope-select"
                   ariaLabel="Repository for new chats"
+                  disabled={loading || uploadingFiles || assistantRepositoriesQuery.isLoading}
                   value={nextChatRepositoryId === null ? "project-only" : String(nextChatRepositoryId)}
                   options={[
                     {
@@ -1527,6 +1586,7 @@ function App() {
               <button
                 type="button"
                 className="composer-button"
+                disabled={loading || uploadingFiles}
                 onClick={() => fileRef.current?.click()}
                 aria-label="Attach documents"
                 title="Attach documents"

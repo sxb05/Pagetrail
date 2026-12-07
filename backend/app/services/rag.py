@@ -404,6 +404,30 @@ def retrieve_scoped_documents(
     else:
         raise ValueError(f"Unsupported retrieval context_type: {context_type}")
 
+    conversations = Conversation.__table__
+    scoped_from = rag_documents.outerjoin(
+        conversations,
+        rag_documents.c.thread_id == conversations.c.thread_id,
+    )
+    eligible_documents = (
+        select(rag_documents.c.id)
+        .select_from(scoped_from)
+        .where(
+            scope_filter,
+            rag_documents.c.embedding_vector.is_not(None),
+        )
+        .limit(1)
+    )
+
+    # Embedding calls are external and comparatively expensive. Avoid making
+    # one for ordinary chats or scopes that have no retrievable vector chunks.
+    with engine.connect() as connection:
+        set_connection_user_id(connection, user_id)
+        has_eligible_documents = connection.execute(eligible_documents).first() is not None
+
+    if not has_eligible_documents:
+        return "No relevant documents found."
+
     query_vector = _get_embeddings().embed_query(query)
     if len(query_vector) != EMBEDDING_DIM:
         raise ValueError(
@@ -414,8 +438,6 @@ def retrieve_scoped_documents(
     distance = rag_documents.c.embedding_vector.cosine_distance(
         query_vector
     ).label("distance")
-
-    conversations = Conversation.__table__
 
     statement = (
         select(
@@ -429,12 +451,7 @@ def retrieve_scoped_documents(
             rag_documents.c.commit_sha,
             distance,
         )
-        .select_from(
-            rag_documents.outerjoin(
-                conversations,
-                rag_documents.c.thread_id == conversations.c.thread_id,
-            )
-        )
+        .select_from(scoped_from)
         .where(
             scope_filter,
             rag_documents.c.embedding_vector.is_not(None),

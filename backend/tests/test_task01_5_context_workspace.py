@@ -17,8 +17,10 @@ from app.db.base import Base
 from app.db.models import (
     AgentRun,
     AgentRunStatus,
+    ChatMessage,
     Conversation,
     GitHubRepositorySyncState,
+    LongTermMemory,
     IntegrationConnection,
     IntegrationProvider,
     IntegrationRepository,
@@ -119,9 +121,17 @@ def test_revoked_membership_blocks_history_and_attachments_and_manipulated_conte
     assert convo_res.status_code == 200
     thread_id = convo_res.json()["thread_id"]
 
-    # Bob can read history & attachments while a member
+    # History and attachment reads perform scope authorization without building
+    # the full project prompt (tasks, notes, repository scans, and document metadata).
+    original_resolver = chat_route.resolve_conversation_context
+    monkeypatch.setattr(
+        chat_route,
+        "resolve_conversation_context",
+        lambda *_args, **_kwargs: pytest.fail("History reads must not build full assistant context."),
+    )
     assert client.get(f"/api/conversations/{thread_id}/messages", headers=bob_headers).status_code == 200
     assert client.get(f"/api/conversations/{thread_id}/files", headers=bob_headers).status_code == 200
+    monkeypatch.setattr(chat_route, "resolve_conversation_context", original_resolver)
 
     # Revoke Bob's project membership
     with SessionFactory() as db:
@@ -144,6 +154,70 @@ def test_revoked_membership_blocks_history_and_attachments_and_manipulated_conte
         db.add(bad_convo)
         db.commit()
     assert client.get("/api/conversations/bad-inconsistent-thread/messages", headers=alice_headers).status_code == 409
+
+
+def test_delete_conversation_removes_messages_and_memory(workspace_env):
+    client, SessionFactory = workspace_env
+    headers, user_id = _register_and_login(client, "delete_chat_user")
+    created = client.post("/api/conversations", headers=headers, json={"context_type": "personal"})
+    assert created.status_code == 200
+    thread_id = created.json()["thread_id"]
+
+    with SessionFactory() as db:
+        db.add(
+            ChatMessage(
+                thread_id=thread_id,
+                user_id=user_id,
+                role="user",
+                content="Persisted user message",
+                message_metadata={},
+            )
+        )
+        db.add(
+            LongTermMemory(
+                thread_id=thread_id,
+                user_id=user_id,
+                content="Persisted conversation memory",
+            )
+        )
+        db.commit()
+
+    response = client.delete(f"/api/conversations/{thread_id}", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"deleted": True}
+
+    with SessionFactory() as db:
+        assert db.query(Conversation).filter_by(thread_id=thread_id).first() is None
+        assert db.query(ChatMessage).filter_by(thread_id=thread_id).count() == 0
+        assert db.query(LongTermMemory).filter_by(thread_id=thread_id).count() == 0
+
+
+def test_empty_personal_scope_skips_external_embedding_request(workspace_env, monkeypatch):
+    _client, SessionFactory = workspace_env
+    with SessionFactory() as db:
+        user = User(username="empty_rag_user", password_hash="test-hash")
+        db.add(user)
+        db.flush()
+        user_id = user.id
+        conversation = Conversation(
+            thread_id="empty-rag-thread",
+            user_id=user_id,
+            name="Empty RAG conversation",
+        )
+        db.add(conversation)
+        db.commit()
+
+    def embeddings_must_not_be_called():
+        raise AssertionError("No embedding call should be made for an empty scope.")
+
+    monkeypatch.setattr(rag, "_get_embeddings", embeddings_must_not_be_called)
+    result = rag.retrieve_scoped_documents(
+        "A question without uploaded documents",
+        thread_id="empty-rag-thread",
+        user_id=user_id,
+        context_type="personal",
+    )
+    assert result == "No relevant documents found."
 
 
 def test_project_document_upload_and_scoped_rag_isolation(workspace_env):

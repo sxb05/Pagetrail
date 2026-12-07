@@ -8,6 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field, StrictInt, model_validator
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 
@@ -20,7 +21,7 @@ from app.services.guardrails import (
 )
 from app.api.routes.auth import CurrentUser, get_db
 from app.core.paths import UPLOAD_DIR
-from app.db.identity import checkpoint_user_identity, set_connection_user_id
+from app.db.identity import checkpoint_user_identity
 from app.db.models import (
     AgentEvent,
     AgentRun,
@@ -29,16 +30,9 @@ from app.db.models import (
     Conversation,
     Project,
 )
-from app.db import session as db_session
-from app.db.session import (
-    conversation_belongs_to_user,
-    delete_conversation,
-    engine,
-    get_chat_history,
-    list_conversations,
-    set_session_user_id,
-)
+from app.db.session import list_conversations, set_session_user_id
 from app.services.engineering_context import (
+    authorize_conversation_access,
     authorize_project_repository,
     resolve_conversation_context,
 )
@@ -206,39 +200,79 @@ def new_conversation(
     }
 
 
-def _authorize_persisted_conversation(thread_id: str, current_user) -> dict[str, Any]:
-    session = db_session.SessionLocal()
-    set_session_user_id(session, current_user.id)
-    try:
-        conversation = (
-            session.query(Conversation)
-            .filter_by(thread_id=thread_id, user_id=current_user.id)
-            .first()
-        )
-        if conversation is None:
-            raise HTTPException(status_code=404, detail="Conversation not found.")
-        return resolve_conversation_context(session, conversation, current_user)
-    finally:
-        session.close()
+def _authorize_persisted_conversation(
+    thread_id: str,
+    current_user,
+    db: Session,
+) -> Conversation:
+    set_session_user_id(db, current_user.id)
+    conversation = (
+        db.query(Conversation)
+        .filter_by(thread_id=thread_id, user_id=current_user.id)
+        .first()
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    authorize_conversation_access(db, conversation, current_user)
+    return conversation
 
 
 @router.get("/api/conversations/{thread_id}/messages")
-def history(thread_id: str, current_user: CurrentUser) -> list[dict[str, Any]]:
-    _authorize_persisted_conversation(thread_id, current_user)
+def history(
+    thread_id: str,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    _authorize_persisted_conversation(thread_id, current_user, db)
+    messages = (
+        db.query(ChatMessage)
+        .filter(
+            ChatMessage.thread_id == thread_id,
+            ChatMessage.user_id == current_user.id,
+        )
+        .order_by(ChatMessage.created_at.asc())
+        .all()
+    )
     return [
         {
             "role": message.role,
             "content": message.content,
             "metadata": message.message_metadata or {},
         }
-        for message in get_chat_history(thread_id, current_user.id)
+        for message in messages
     ]
 
 
 @router.delete("/api/conversations/{thread_id}")
-def remove_conversation(thread_id: str, current_user: CurrentUser) -> dict[str, bool]:
-    if not delete_conversation(thread_id, current_user.id):
+def remove_conversation(
+    thread_id: str,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    set_session_user_id(db, current_user.id)
+    conversation = (
+        db.query(Conversation)
+        .filter_by(thread_id=thread_id, user_id=current_user.id)
+        .first()
+    )
+    if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    try:
+        db.delete(conversation)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception(
+            "Conversation deletion failed for thread %s and user %s",
+            thread_id,
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="A database error prevented this conversation from being deleted.",
+        ) from None
+
     return {"deleted": True}
 
 
@@ -650,8 +684,12 @@ def chat(
 
 
 @router.get("/api/conversations/{thread_id}/files")
-def list_files(thread_id: str, current_user: CurrentUser) -> list[dict[str, Any]]:
-    _authorize_persisted_conversation(thread_id, current_user)
+def list_files(
+    thread_id: str,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    _authorize_persisted_conversation(thread_id, current_user, db)
 
     statement = (
         select(
@@ -665,10 +703,7 @@ def list_files(thread_id: str, current_user: CurrentUser) -> list[dict[str, Any]
         )
         .group_by(rag_documents.c.source)
     )
-
-    with engine.begin() as connection:
-        set_connection_user_id(connection, current_user.id)
-        rows = connection.execute(statement).mappings().all()
+    rows = db.execute(statement).mappings().all()
 
     return [
         {"filename": row["source"], "num_chunks": row["num_chunks"]}
@@ -678,9 +713,12 @@ def list_files(thread_id: str, current_user: CurrentUser) -> list[dict[str, Any]
 
 @router.delete("/api/conversations/{thread_id}/files/{filename}")
 def delete_file(
-    thread_id: str, filename: str, current_user: CurrentUser
+    thread_id: str,
+    filename: str,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
 ) -> dict[str, bool]:
-    _authorize_persisted_conversation(thread_id, current_user)
+    _authorize_persisted_conversation(thread_id, current_user, db)
 
     statement = delete(rag_documents).where(
         rag_documents.c.thread_id == thread_id,
@@ -688,19 +726,22 @@ def delete_file(
         (rag_documents.c.source_type == "conversation_attachment")
         | (rag_documents.c.source_type.is_(None)),
     )
-
-    with engine.begin() as connection:
-        set_connection_user_id(connection, current_user.id)
-        connection.execute(statement)
-
+    db.execute(statement)
+    db.commit()
     return {"deleted": True}
 
 
 @router.post("/api/conversations/{thread_id}/files")
 async def upload_file(
-    thread_id: str, current_user: CurrentUser, file: UploadFile = File(...)
+    thread_id: str,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+    file: UploadFile = File(...),
 ) -> dict[str, Any]:
-    _authorize_persisted_conversation(thread_id, current_user)
+    _authorize_persisted_conversation(thread_id, current_user, db)
+    # Release the read-only authorization transaction before file parsing and
+    # external embedding calls. The RAG writer owns its own short transaction.
+    db.rollback()
 
     original_name = Path(file.filename or "uploaded_file").name
     suffix = Path(original_name).suffix.lower()
