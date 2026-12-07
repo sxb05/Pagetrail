@@ -541,9 +541,9 @@ function App() {
   });
 
   useEffect(() => {
-    if (historyQuery.data !== undefined) {
+    if (historyQuery.data !== undefined && !submitInFlightRef.current) {
       setMessages(historyQuery.data);
-      setHasOlderHistory(historyQuery.data.length === HISTORY_PAGE_SIZE);
+      setHasOlderHistory(historyQuery.data.length >= HISTORY_PAGE_SIZE);
     }
   }, [historyQuery.data]);
 
