@@ -71,9 +71,9 @@ def test_rag_scope_foreign_keys_match_revision_007():
     # Mirror backend/alembic/env.py: copy application tables first, then the
     # separately declared RAG table into the same metadata collection.
     target_metadata = MetaData()
+    assert rag_documents.metadata is Base.metadata
     for table in Base.metadata.tables.values():
         table.to_metadata(target_metadata)
-    rag_documents.to_metadata(target_metadata)
 
     expected = {
         "fk_rag_documents_user_id_users": ("user_id", "users.id", "CASCADE"),
