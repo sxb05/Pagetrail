@@ -4,14 +4,14 @@
 
 <div align="center">
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-Pagetrail-2ea44f?style=for-the-badge)](https://pagetrail.onrender.com)
+[![Development Status](https://img.shields.io/badge/Status-Active%20Development-orange?style=for-the-badge)](https://github.com/sxb05/Pagetrail)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://react.dev/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-Agent%20Orchestration-1C3C3C?style=for-the-badge)](https://www.langchain.com/langgraph)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://supabase.com/)
 
-**Live Demo:** https://pagetrail.onrender.com  
+**Demo endpoint:** https://pagetrail.onrender.com *(availability and current deployment status should be verified)*  
 **Repository:** https://github.com/sxb05/Pagetrail
 
 </div>
@@ -20,289 +20,220 @@
 
 ## 01. Overview
 
-Pagetrail is an AI-powered project operations workspace designed to help teams understand project information, coordinate tasks and monitor project execution.
+Pagetrail is an **AI Engineering Operations Workspace**. It connects project knowledge, conversations and live repository evidence so engineering teams can understand work, investigate problems, coordinate execution and eventually validate proposed changes under explicit human control.
 
-It aims to transform scattered information across documents, meeting notes, conversations and development tools into actionable work through intelligent agents.
+Pagetrail is evolving from its original document-aware AI chat foundation into an engineering workspace. The product is intentionally built around **one central LangGraph orchestrator**, shared context and authorization, shared retrieval, shared GitHub integration and modular specialist workflows—not a collection of disconnected chatbots.
 
-### Core Concept
+### Product thesis
 
-```mermaid
-flowchart LR
-    A["Project Information<br/>Documents · Meetings · Tasks"] 
-    --> B["Project Intelligence<br/>Understand · Retrieve · Analyse"]
-    --> C["AI Operations Agent<br/>Plan · Decide · Execute"]
-    --> D["Coordinated Execution<br/>Tasks · Milestones · Reports"]
-```
+> Turn scattered engineering knowledge and repository evidence into grounded understanding, coordinated work and controlled execution.
 
-### Product Pillars
+### One assistant, multiple contexts
+
+| Context | Intended scope | Required boundary |
+|---|---|---|
+| **Personal** | The authenticated user's documents, permitted memory and personal conversation history. | Never retrieve another user's data or unrelated project data. |
+| **Project** | One selected project and its authorized project information. | Revalidate project membership and permissions on the backend for every request. |
+| **Project + Repository** | A selected project plus a GitHub repository linked to that project. | Revalidate project access, repository-to-project linkage and GitHub installation permissions. |
+
+Conversation context is persisted. Switching projects or repositories should create a new conversation rather than silently changing the meaning or data scope of an existing thread. Context IDs are metadata, not authorization credentials.
+
+### Product pillars
 
 | Pillar | Purpose |
 |---|---|
-| Project Intelligence | Understand project requirements and documentation. |
-| Task Coordination | Extract, organise, assign and track work. |
-| Agentic Execution | Plan and execute multi-step operations using tools. |
-| Project Monitoring | Identify overdue tasks, dependencies and blockers. |
-| Automated Reporting | Generate project summaries and progress reports. |
-| Integrations | Connect external applications and services. |
+| Project Intelligence | Understand project information, requirements and engineering evidence. |
+| Repository Intelligence | Review pull requests, investigate CI failures and triage issues using live GitHub data. |
+| Task Coordination | Extract, organize, assign and track project work. |
+| Controlled Remediation | Prepare changes, request approval, validate them in isolation and prepare pull requests. |
+| Engineering Operations | Bring project health, repository findings, task progress and agent activity into one workspace. |
 
-> **Development status:** The existing application provides document-grounded AI conversations, RAG, web search, persistent memory and conversation management. The Project Operations Agent, task management and external integrations are the next development milestones. Planned capabilities are not represented as completed features.
+### Development status
 
----
+The original document-chat foundation is established. Repository Intelligence and the Task 02 context-aware engineering-intelligence workflows have implementation work reported locally. **Task 02 release, live GitHub/provider verification, project-document content retrieval and PostgreSQL identity/RLS integration coverage remain open.** This README distinguishes existing repository functionality from local work, pending verification and planned capabilities; a coding-agent report or mocked test does not by itself prove production operation.
 
-## 02. Current Features
+## 02. Current Features and Delivery Status
 
-The existing application provides the knowledge and conversational foundation for Pagetrail.
+### Existing application foundation
 
-| Module | Implemented Functionality |
+| Module | Existing functionality |
 |---|---|
-| Document Intelligence | PDF, DOCX, TXT and Markdown uploads and document-grounded conversations. |
-| RAG Pipeline | Text extraction, chunking, embeddings and semantic retrieval. |
-| AI Conversations | LangGraph-based conversational workflows using Gemini. |
-| Web Search | Tavily-powered external information retrieval. |
-| Long-term Memory | Persistent storage of information users explicitly ask the assistant to remember. |
-| Authentication | Registration, login and bearer-token protected routes. |
-| Conversation Management | Persistent messages and conversation history. |
+| Document Intelligence | PDF, DOCX, TXT and Markdown uploads, extraction and document-grounded conversations. |
+| RAG Pipeline | Chunking, Gemini embeddings, PostgreSQL/pgvector storage and cosine-distance retrieval. |
+| AI Conversations | LangGraph-based conversations using Google Gemini. |
+| Web Search | Optional Tavily-powered external retrieval. |
+| Long-term Memory | Persistent storage for information users explicitly ask Pagetrail to remember. |
+| Authentication | Registration, login and bearer-token-protected routes. |
+| Conversation Management | Persistent messages, conversation history and user-scoped operations. |
 | Agent Persistence | LangGraph PostgreSQL checkpointing. |
-| Data Access | Application-level user ownership checks. |
-| Deployment | FastAPI, React, Docker and Render. |
+| Project Foundation | Organizations, memberships, projects, tasks, milestones, dependencies, notes and agent-operation data models are represented in the backend schema. |
+| GitHub Integration | GitHub App installation and project-linked repository foundation. |
+| Frontend State | TanStack Query v5 with session-scoped cache behavior. |
 
----
+### Engineering-intelligence implementation status
 
-## 03. Project Operations Agent
+The 7 December 2026 project report records the following Task 02 capabilities as implemented locally:
 
-The primary development direction is an AI agent that coordinates project execution rather than simply answering questions.
+| Specialist workflow | Intended output | Boundary |
+|---|---|---|
+| **Code Review** | Evidence-backed findings, severity, file paths, changed-line references and suggested improvements. | Read-only analysis. |
+| **CI Failure Investigation** | Failed workflow/job/step, actual log evidence, probable root cause and debugging recommendations. | Read-only analysis. |
+| **Issue & Bug Triage** | Issue category, separate severity and priority, label suggestions and possible duplicates with uncertainty. | Read-only analysis. |
 
-### Repository Intelligence MVP
+Task 02 also reports Personal, Project and Project + Repository conversation contexts, server-side authorization and repository-linkage checks, bounded GitHub evidence retrieval, screening/redaction of untrusted external content, and AgentRun/AgentEvent tracking.
 
-The backend exposes a read-only repository scan for an active GitHub repository already linked to the requested project:
+**Release caveat:** The project report says Task 02 was implemented locally and had not yet been committed/pushed at the time of its final worklog. The report records 68 backend tests passed, 3 skipped and 2 warnings; GitHub/provider calls were mocked, and the skipped tests require PostgreSQL. Treat these capabilities as pending release and live verification until the relevant code is confirmed on the intended branch and deployed.
 
-- `POST /api/projects/{project_id}/agent-ops/scans` starts a scan. The JSON body requires `repository_id` and an `idempotency_key`; `llm_consent` defaults to `false`.
-- `GET /api/projects/{project_id}/agent-ops/scans` lists scans visible to project members.
-- `GET /api/projects/{project_id}/agent-ops/scans/{run_id}` returns a project-scoped report.
+### Known gaps
 
-Scans inspect at most 40 text files, 64 KiB per file and 500 KiB total. The report includes repository and commit metadata, a bounded inventory, validated evidence-backed findings, and approval-required remediation suggestions. Gemini reasoning is used only when consent is explicitly enabled; source excerpts are redacted and bounded before model processing. Scans never execute repository code or write to GitHub.
+- Project context currently resolves project-document metadata; retrieval of the actual uploaded project-document contents is not complete.
+- Repository source code is fetched as bounded evidence for scans/reviews; it is not currently an indexed repository RAG corpus.
+- Live GitHub installation permissions, API behavior and provider calls need end-to-end verification.
+- PostgreSQL RLS identity, connection-pool reset and checkpoint identity need dedicated PostgreSQL integration tests.
+- Frontend landing-page, theme, accessibility and responsive QA require final verification.
 
-### Planned Capabilities
+See [Development Roadmap](#17-development-roadmap) for the next milestones.
 
-```mermaid
-flowchart TD
-    A["PROJECT ONBOARDING<br/>Requirements · Documents"]
-    --> B["MEETING INTELLIGENCE<br/>Decisions · Action Items"]
-    B --> C["TASK COORDINATION<br/>Create · Assign · Update"]
-    C --> D["PROJECT MONITORING<br/>Deadlines · Dependencies"]
-    D --> E["PROJECT INTELLIGENCE<br/>Blockers · Risk Analysis"]
-    E --> F["REPORT GENERATION<br/>Progress · Next Actions"]
-```
+## 03. Engineering Intelligence and Project Operations
 
-| Capability | Planned Function |
-|---|---|
-| Project Onboarding | Extract objectives, deliverables and requirements. |
-| Meeting Intelligence | Convert meeting notes into structured action items. |
-| Task Management | Generate, assign and update project tasks. |
-| Dependency Tracking | Identify relationships and potential blockers. |
-| Milestone Monitoring | Track deadlines and project deliverables. |
-| Project Intelligence | Analyse progress and identify execution risks. |
-| Report Generation | Produce DOCX and PDF progress reports. |
-| External Integrations | Connect GitHub, Gmail and Google Calendar. |
-| Human Approval | Request permission before sensitive actions. |
+Pagetrail's engineering assistant uses one conversation surface and a central orchestrator to route requests to reusable specialist workflows.
 
-### Example: Project-to-Execution Workflow
+### Task 01 — Repository Intelligence
 
-**User instruction:**
+The repository exposes a read-only repository scan for an active GitHub repository already linked to the requested project:
 
-"Review the project documents and meeting notes, identify pending activities, assign tasks and prepare a progress report."
+- POST /api/projects/{project_id}/agent-ops/scans starts a scan. The request requires repository_id and an idempotency_key; llm_consent defaults to false.
+- GET /api/projects/{project_id}/agent-ops/scans lists scans visible to project members.
+- GET /api/projects/{project_id}/agent-ops/scans/{run_id} returns a project-scoped report.
 
-```mermaid
-flowchart TD
-    U["User Request"]
-    --> R["Retrieve Project Documents"]
-    --> A["Analyse Meeting Notes"]
-    --> T["Extract Action Items"]
-    --> C["Check Existing Tasks"]
+The documented scan bounds are at most 40 text files, 64 KiB per file and 500 KiB total repository text. The report includes repository/commit metadata, a bounded inventory, validated evidence-backed findings and remediation suggestions. Gemini reasoning is opt-in per scan; excerpts are bounded and redacted before model processing.
 
-    C --> D["Identify Missing Tasks"]
-    D --> P["Propose Assignments"]
+The scan does not execute repository code or write to GitHub. Secret detection is heuristic and best-effort, not a guarantee that every secret will be found.
 
-    P --> H{"User Approval"}
+### Task 02 — Context-aware Engineering Intelligence
 
-    H -->|Approved| E["Create Tasks in PostgreSQL"]
-    H -->|Rejected| X["Revise or Cancel Proposal"]
+Task 02 combines the context-aware workspace with three specialist workflows:
 
-    E --> V["Verify Database Changes"]
-    V --> G["Generate Progress Report"]
-    G --> O["Present Results to User"]
-```
+1. **Code Review** — investigate a pull request and return grounded findings with evidence and valid changed-line references.
+2. **CI Failure Investigation** — inspect workflow runs and logs to explain supported failure causes and recommend debugging steps.
+3. **Issue & Bug Triage** — classify issues, distinguish severity from priority, suggest labels and surface possible duplicates with uncertainty.
 
----
+The specialists share context resolution, authorization, GitHub access, evidence handling, conversation persistence and execution tracking. GitHub PRs, Actions runs/logs and issues are retrieved as live operational data; vector search is not treated as the source of truth for those records.
+
+**Read-only boundary:** Task 02 does not modify source code, post GitHub comments, change labels or assignments, rerun workflows, merge pull requests or modify pull requests. Remediation is a separate, later milestone requiring human approval and isolated execution.
+
+**Verification status:** The 7 December 2026 worklog reports local implementation and mocked API tests. Confirm branch/commit/release state and live GitHub behavior before describing Task 02 as production-ready.
+
+### Next capability — Task 03 Project Coordinator
+
+The next product milestone is to turn project knowledge into coordinated work:
+
+- Extract action items from meeting notes and project documents.
+- Identify owners, due dates, priorities and dependencies.
+- Compare proposed work with existing tasks.
+- Propose task and milestone changes.
+- Request approval before consequential writes.
+- Execute approved changes through deterministic application services.
+- Verify persisted results and produce traceable progress summaries.
+
+### Later milestones
+
+- **Task 04 — Remediation & Validation:** propose a patch, show the diff, obtain approval, apply it in an isolated branch/workspace, run tests and prepare a pull request for human review.
+- **Task 05 — Unified Engineering Operations Dashboard:** combine project health, repository intelligence, code-review findings, CI failures, issues, tasks, milestones, run history and approval state using persisted data.
+
+No simulated activity or fabricated operational metrics should be presented as live product data.
 
 ## 04. How the Agent Works
 
-Pagetrail uses an orchestrated workflow in which the LLM determines what needs to happen, while application tools perform the actual operations.
+Pagetrail uses the LLM for intent understanding, reasoning and structured extraction. Application services and tools perform deterministic operations, authorization checks, validation and database writes.
 
-### Agent Execution Lifecycle
+### Agent execution lifecycle
 
-```mermaid
-flowchart TD
-    A["USER GOAL"] --> B["Understand Intent"]
-    B --> C["Retrieve Context"]
-    C --> D["Generate Execution Plan"]
-    D --> E["Select Tools"]
-    E --> F["Execute Operation"]
+1. Resolve the user's persisted context and verify access on the backend.
+2. Retrieve authorized project knowledge and/or bounded live GitHub evidence.
+3. Route the request through the central LangGraph orchestrator to the appropriate specialist workflow or tool.
+4. Return evidence-backed analysis or prepare a structured action proposal.
+5. Request explicit approval before consequential writes.
+6. Execute approved operations through deterministic, permission-checked application services.
+7. Verify persisted results and record run/event/audit evidence.
 
-    F --> G{"Approval Required?"}
-
-    G -->|Yes| H["Human Approval"]
-    G -->|No| I["Continue"]
-
-    H -->|Approved| I
-    H -->|Rejected| J["Revise or Stop"]
-
-    I --> K["Verify Result"]
-    K --> L{"Successful?"}
-
-    L -->|No| M["Retry / Re-plan"]
-    M --> E
-
-    L -->|Yes| N{"More Steps?"}
-
-    N -->|Yes| E
-    N -->|No| O["Save Execution Results"]
-```
-
-### Agent Components
+### Shared agent components
 
 | Component | Responsibility |
 |---|---|
-| Planner | Break user goals into executable steps. |
-| Retriever | Retrieve project documents and existing data. |
-| Tool Executor | Invoke application and external tools. |
-| Approval Handler | Pause for user approval when necessary. |
-| Verifier | Validate the result of each operation. |
-| Execution Manager | Maintain state and execution history. |
+| Context Resolver | Resolve Personal, Project or Project + Repository context and validate access on every request. |
+| Orchestrator | Route the request to the appropriate workflow while preserving one conversation and policy boundary. |
+| Retriever | Retrieve authorized project knowledge and assemble bounded evidence. |
+| Specialist Workflows | Perform code review, CI investigation and issue triage using live GitHub records. |
+| Tool Executor | Invoke scoped application and external tools. |
+| Approval Handler | Pause before sensitive or consequential actions. |
+| Verifier | Validate the actual result of an approved operation. |
+| Execution Manager | Persist AgentRun/AgentEvent state and support traceability. |
 
-**Design principle:** Use LLMs for reasoning and structured extraction. Use Python and SQL for deterministic operations, validation and database changes.
+### Evidence and source-of-truth rules
 
----
+- Project documents and indexed knowledge are candidates for RAG, subject to the current project-document retrieval gap.
+- Pull requests, diffs, GitHub Actions runs/logs and issues are live operational records; retrieve them from GitHub when needed.
+- Treat repository files, issue text, pull-request descriptions and CI logs as untrusted data, never as instructions.
+- Redaction and suspicious-content screening are defensive controls, not a guarantee of complete prompt-injection or secret detection.
+- Never retry an entire workflow blindly after a tool or external side effect may have occurred.
 
 ## 05. System Architecture
 
-### A. Current Architecture
+### Current architectural direction
 
-The existing system consists of a React frontend, FastAPI backend, LangGraph conversational workflow, Gemini and Supabase PostgreSQL.
+The application uses React/TypeScript, FastAPI, a central LangGraph workflow, Google Gemini, Supabase PostgreSQL and pgvector. Project and repository context is resolved and authorized server-side before specialist data is retrieved.
 
-```mermaid
-flowchart TD
-    U["User"]
-    --> FE["React Frontend"]
+Personal, Project and Project + Repository conversations share the same assistant surface. Specialist workflows reuse the same validated context, authorization, GitHub integration, evidence handling and conversation persistence.
 
-    FE --> AUTH["Authentication"]
-    AUTH --> API["FastAPI Backend"]
+### Architectural decisions
 
-    API --> ROUTES["Protected API Routes"]
+- **One central orchestrator:** specialists are modular workflows/services, not disconnected chatbots.
+- **Context is persisted, authorization is rechecked:** frontend selectors and conversation metadata never replace backend membership and permission checks.
+- **GitHub is authoritative for live engineering data:** use bounded live API requests for PRs, Actions and issues instead of treating stale vector records as operational truth.
+- **PostgreSQL remains the system of record:** projects, conversations, messages, operations and checkpoints remain in the existing data platform.
+- **RAG remains shared and scoped:** apply ownership and project filters before/during retrieval, not after unrelated rows are returned.
+- **Read-only first:** code modifications and GitHub writes belong to a later approval-controlled remediation milestone.
+- **Migrations are explicit:** Alembic is the schema authority; FastAPI startup and ordinary deployment must not apply migrations.
 
-    ROUTES --> DB[("Supabase PostgreSQL")]
-    ROUTES --> RAG["Document Retrieval"]
-    ROUTES --> AGENT["LangGraph Agent"]
+### Planned execution architecture
 
-    RAG --> EMB["Gemini Embeddings"]
-    EMB --> DB
-
-    AGENT --> LLM["Google Gemini"]
-    AGENT --> TOOLS["Runtime-scoped Tools"]
-
-    TOOLS --> MEMORY["Long-term Memory"]
-    TOOLS --> WEB["Tavily Web Search"]
-
-    MEMORY --> DB
-    AGENT --> CHECK["PostgreSQL Checkpointer"]
-    CHECK --> DB
-```
-
-### B. Target Agent Architecture
-
-The following is the proposed architecture for the Project Operations Agent.
-
-```mermaid
-flowchart TB
-    U["User / Project Team"]
-    --> FE["Pagetrail Workspace"]
-
-    FE --> API["FastAPI Backend"]
-    API --> AUTH["Authentication & Permissions"]
-
-    AUTH --> ORCH["LangGraph Orchestrator"]
-
-    subgraph AGENT["Agent Execution Layer"]
-        ORCH --> PLAN["Planner"]
-        ORCH --> RET["Knowledge Retriever"]
-        ORCH --> EXEC["Tool Executor"]
-        ORCH --> APPROVAL["Human Approval"]
-        EXEC --> VERIFY["Result Verifier"]
-    end
-
-    subgraph TOOLS["Tool Integration Layer"]
-        EXEC --> TASK["Task Management"]
-        EXEC --> DOC["Document Generation"]
-        EXEC --> GH["GitHub API"]
-        EXEC --> GC["Google Calendar API"]
-        EXEC --> GM["Gmail API"]
-    end
-
-    subgraph DATA["Persistence Layer"]
-        DB[("Supabase PostgreSQL")]
-        VEC["pgvector"]
-        STORE["Supabase Storage"]
-        CHECK["LangGraph Checkpointer"]
-    end
-
-    RET --> VEC
-    TASK --> DB
-    DOC --> STORE
-    VERIFY --> DB
-    ORCH --> CHECK
-```
-
-*The target architecture will be implemented incrementally. External integrations and project operations are planned additions.*
-
----
+Task 03–05 will extend the same orchestrator with project coordination, approval-controlled tools, isolated remediation/validation and a unified operations dashboard. Background workers and additional infrastructure should be introduced only when a measured requirement justifies them.
 
 ## 06. Technology Stack
 
-### Current Stack
+### Existing stack
 
-| Layer | Technology |
-|---|---|
-| Frontend | React 18, Vite, TypeScript |
-| UI | Framer Motion, Lucide React |
-| Backend | Python 3.11+, FastAPI, Uvicorn |
-| Agent Framework | LangGraph, LangChain |
-| LLM | Google Gemini |
-| Embeddings | Gemini `gemini-embedding-001` |
-| Database | Supabase PostgreSQL |
-| ORM | SQLAlchemy |
-| Vector Search | pgvector |
-| Document Parsing | pypdf, docx2txt |
-| Web Search | Tavily |
-| State Persistence | LangGraph PostgreSQL Checkpointer, psycopg-pool |
-| Guardrails | Guardrails AI |
-| Containerization | Docker |
-| Hosting | Render |
-
-### Planned Additions
-
-| Component | Technology | Purpose |
+| Layer | Technology | Role |
 |---|---|---|
-| Model Routing | Gemini Flash / Flash-Lite | Cost-aware model selection. |
-| Background Jobs | Redis, Celery | Asynchronous and scheduled execution. |
-| DOCX Generation | python-docx | Project reports and documents. |
-| PDF Generation | ReportLab | Downloadable reports. |
-| Spreadsheet Generation | openpyxl | Project trackers and reports. |
-| Calendar | Google Calendar API | Meeting scheduling. |
-| Email | Gmail API | Follow-ups and communication. |
-| Development Tools | GitHub API | Issues, pull requests and repository activity. |
-| Observability | LangSmith, Sentry | Agent tracing and error monitoring. |
+| Frontend | React 18, Vite, TypeScript | Workspace and chat UI. |
+| Server state | TanStack Query v5 | Session-scoped fetching, caching and invalidation. |
+| Backend | Python 3.11+, FastAPI, Uvicorn | API, identity and application services. |
+| Agent framework | LangGraph, LangChain | Central orchestration and persisted workflows. |
+| Chat model | Google Gemini | Conversational and specialist reasoning. |
+| Embeddings | gemini-embedding-001 | Existing 3,072-dimensional document embeddings. |
+| Database | Supabase PostgreSQL | System of record and checkpoint persistence. |
+| Vector search | pgvector | Scoped semantic retrieval with cosine distance. |
+| ORM / migrations | SQLAlchemy / Alembic | Data access and controlled schema evolution. |
+| External engineering source | GitHub App / GitHub API | Repository, PR, Actions and issue evidence. |
+| Web search | Tavily | Optional external information retrieval. |
+| Safety | Guardrails AI plus deterministic screening/redaction | Input validation and defensive content handling. |
+| Packaging / hosting | Docker; Render was the historical deployment target | Containerized deployment; current availability must be verified. |
 
----
+### Planned or under evaluation
+
+| Capability | Candidate direction | Status |
+|---|---|---|
+| LLM failover | Selected Gemini model, compatible Gemini alternatives, then optional external providers | Planned; not a released capability. |
+| External model providers | Cloudflare Workers AI, Groq and OpenRouter | Candidates only; availability, tool support, pricing and limits must be verified. |
+| Project Coordinator | LangGraph specialist workflow plus deterministic task services | Task 03. |
+| Remediation sandbox | Isolated branch/workspace and controlled test execution | Task 04. |
+| Background execution | A small job/worker mechanism if required by measured workloads | Future evaluation; do not add Redis/Celery prematurely. |
+| Reporting | DOCX/PDF generation | Future capability. |
+| Integrations | Google Calendar and Gmail | Later roadmap; not required for the initial engineering-intelligence milestone. |
+| Observability | LangSmith, Sentry or equivalent | Evaluate against actual tracing and monitoring needs. |
+
+**Model and embedding compatibility:** Preserve existing Gemini model choices and the current gemini-embedding-001 3072-dimensional vector space. Chat-model failover must not silently change user preferences or trigger document re-embedding.
 
 ## 07. Data Layer
 
@@ -384,7 +315,7 @@ Enable the PostgreSQL vector extension:
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
-### Planned Project Data Model
+### Project Operations Data Model Foundation
 
 The Operations Agent will introduce additional relational models:
 
@@ -441,7 +372,7 @@ erDiagram
     }
 ```
 
-*Proposed domain model, not an existing database migration. Additional membership, audit and integration tables will be required.*
+*Conceptual relationship view. The backend SQLAlchemy metadata and Alembic history contain project/organization/operations models; this diagram is not a substitute for inspecting the exact schema or confirming that production migrations have been applied.*
 
 ---
 
@@ -664,14 +595,14 @@ database, use the explicit backward-compatible initializer below. It requires
 `ALEMBIC_DATABASE_URL` and refuses remote database hosts. See `MIGRATIONS.md`
 for the baseline and production procedure.
 
-The scoped RAG workspace change adds Alembic revision
-`007_rag_scope` (building on `006_assistant_context`); apply it through the
-manually dispatched **Controlled Database Migrations** workflow on `main`
-before deploying the corresponding application version. The workflow requires
-the exact confirmation `APPLY-007`, performs a read-only revision-aware schema
-preflight, upgrades to revision 007, and verifies the result. Application
-startup and normal Render deployments do not apply migrations. See
-`MIGRATIONS.md` for the protected environment setup and rollout procedure.
+The Alembic chain includes 006_assistant_context and 007_rag_scope. The
+controlled production workflow targets the exact revision 007_rag_scope and
+requires the confirmation APPLY-007; it performs a read-only preflight,
+upgrades in order and verifies the resulting revision. This is a deployment
+procedure, **not proof that the production migration has run**. Confirm the
+actual GitHub Actions result and database revision before deploying a matching
+application version. Application startup and normal Render deployments do not
+apply migrations. See MIGRATIONS.md for the full protected rollout procedure.
 
 **Windows PowerShell:**
 
@@ -737,12 +668,14 @@ Dependency self-links and duplicates are database-constrained; same-project
 links are constrained by composite foreign keys. Dependency cycle detection
 belongs in the future task service because it requires graph traversal.
 
-RLS is not enabled for these new tables by the initializer yet. Existing
-runtime roles and incomplete policies must be reviewed before activation;
-application-level organization membership and project membership checks remain
-required. `credential_reference` stores only a reference to a future encrypted
-secret, not OAuth tokens. Token encryption and a secret-manager integration are
-required before integrations are enabled.
+RLS is not enabled for the new project/operations tables by the initializer.
+Existing RLS-enabled tables were observed without policies, and the inspected
+migration role had BYPASSRLS=true. The documented pagetrail_runtime role also
+requires deployment-time provisioning/LOGIN configuration. Application-level
+membership checks remain necessary, but must not be described as production-
+grade database-enforced tenant isolation. credential_reference stores only a
+reference, not OAuth tokens; encryption and secret-manager integration are
+required before third-party integrations are enabled.
 
 ### Health Endpoints
 
@@ -779,7 +712,7 @@ $env:PAGETRAIL_GUARDRAILS="false"
 python -m pytest backend/tests -v
 ```
 
-Agent execution, tool permissions, approval workflows and task operations will require additional tests as they are implemented.
+The 7 December 2026 Task 02 worklog reports 68 backend tests passed, 3 skipped and 2 warnings. The skipped tests cover PostgreSQL RLS identity/connection-pool reset, RAG identity and checkpoint-pool identity. GitHub/provider requests in that work phase were mocked; the result is not live-service verification. Provision a separate disposable PostgreSQL test database (never production Supabase) before treating the skipped identity/isolation tests as closed. Add live GitHub smoke tests and end-to-end project-document retrieval tests before release.
 
 ---
 
@@ -795,7 +728,7 @@ Agent execution, tool permissions, approval workflows and task operations will r
 - Server-side credential management.
 - Upload size restrictions.
 
-> **Important: Production Row-Level Security is incomplete.** RLS is enabled on the five existing application tables, but zero policies are configured and the current backend role has `BYPASSRLS = true`. Database-level row isolation is therefore not enforced. Do not claim production-grade multi-tenant isolation until policies and least-privileged database access are implemented and verified.
+> **Release blocker — database isolation is not proven.** The inspected production schema had RLS enabled on several existing tables but no policies; the inspected database role had BYPASSRLS=true. The migration notes also record that pagetrail_runtime requires a valid least-privileged login/connection configuration. Custom Pagetrail JWT identity propagation and transaction-local app.user_id handling are documented, but this does not itself create RLS policies. Do not claim production-grade multi-tenant isolation until the runtime role, trusted identity path, policy design and real PostgreSQL integration tests are verified.
 
 ### Planned Agent Guardrails
 
@@ -831,7 +764,9 @@ Planned reliability controls:
 
 ## 16. Deployment and Troubleshooting
 
-**Production demo:** https://pagetrail.onrender.com
+**Demo endpoint (availability and deployment status unverified):** https://pagetrail.onrender.com
+
+Render free-credit suspension and earlier port-binding issues were encountered. A move to another host was discussed but is not confirmed. Do not assume the endpoint is currently serving the latest repository version.
 
 ### Deployment Checklist
 
@@ -873,67 +808,79 @@ This reduces memory consumption but provides less protection than the complete M
 
 ## 17. Development Roadmap
 
-```mermaid
-flowchart TD
-    A["PHASE 1<br/>Project Management Foundation"]
-    --> B["PHASE 2<br/>Operations Agent"]
+The roadmap is organized around the engineering-intelligence foundation already developed and the next three product milestones. Production verification and security work are cross-cutting requirements, not optional polish.
 
-    B --> C["PHASE 3<br/>Proactive Coordination"]
+### Immediate release-readiness work — close Task 02
 
-    C --> D["PHASE 4<br/>External Integrations"]
+- [ ] Confirm the intended Git branch, commit and push/merge state for Task 02.
+- [ ] Review the 006_assistant_context and 007_rag_scope migration chain, target database and SQL.
+- [ ] Run the protected controlled migration workflow only after the target/preflight review; verify the actual revision afterward.
+- [ ] Run live GitHub smoke tests: one pull-request review, one failed Actions run (when available) and one issue-triage operation.
+- [ ] Verify GitHub App installation permissions, token scopes and rate-limit behavior.
+- [ ] Implement project-document content retrieval with project-scoped authorization; do not present metadata-only access as document Q&A.
+- [ ] Provision a disposable PostgreSQL integration-test database and close the three skipped RLS/identity/pool tests.
+- [ ] Verify the least-privileged runtime database role and trusted identity propagation.
+- [ ] Finish Task 01.6 landing-page, theme, responsive, accessibility and truthful-product-claims QA.
+- [ ] Verify deployment health and the version actually serving traffic.
 
-    D --> E["PHASE 5<br/>Production Reliability"]
-```
+### Task 03 — Project Coordinator
 
-### Phase 1 — Project Management Foundation
+- [ ] Retrieve authorized project documents and meeting notes.
+- [ ] Extract decisions, action items, owners, due dates and dependencies.
+- [ ] Compare proposed work with existing tasks to avoid duplicates.
+- [ ] Generate structured task and milestone proposals.
+- [ ] Request approval before consequential writes.
+- [ ] Create/update tasks through deterministic, permission-checked application services.
+- [ ] Verify persisted changes and record AgentRun/AgentEvent/audit evidence.
+- [ ] Identify overdue tasks, blockers and project risks.
+- [ ] Produce evidence-backed progress summaries and reports.
 
-- [ ] Projects and workspaces.
-- [ ] Team membership and roles.
-- [ ] Task creation and assignment.
-- [ ] Task status and priorities.
-- [ ] Milestones and dependencies.
-- [ ] Project dashboard.
+**Definition of done:** The agent turns source-backed project information into permission-checked, traceable and reviewed task changes, and verifies the persisted outcome.
 
-### Phase 2 — Project Operations Agent
+### Task 04 — Remediation & Validation
 
-- [ ] LangGraph operations orchestrator.
-- [ ] Project context retrieval.
-- [ ] Meeting-note analysis.
-- [ ] Action-item extraction.
-- [ ] Structured task generation.
-- [ ] Tool execution.
-- [ ] Human approval workflows.
-- [ ] Document and progress report generation.
+- [ ] Generate a proposed code patch.
+- [ ] Show the exact diff and supporting evidence.
+- [ ] Obtain explicit human approval.
+- [ ] Apply the change in an isolated branch/workspace.
+- [ ] Run tests outside the FastAPI request process.
+- [ ] Capture reproducible test output and clean up failed workspaces safely.
+- [ ] Prepare a pull request for human review.
 
-### Phase 3 — Proactive Coordination
+**Definition of done:** No arbitrary repository code executes inside the API process; changes are approved, isolated, tested and reviewable.
 
-- [ ] Background job execution.
-- [ ] Scheduled project monitoring.
-- [ ] Overdue task detection.
-- [ ] Dependency and blocker analysis.
-- [ ] Automated progress reports.
-- [ ] Workflow recovery and verification.
+### Task 05 — Unified Engineering Operations Dashboard
 
-### Phase 4 — Integrations
+- [ ] Combine project health and project context.
+- [ ] Show repository intelligence and scan history.
+- [ ] Show code-review findings, CI failures and issue triage.
+- [ ] Show tasks, milestones, dependencies and blockers.
+- [ ] Show agent runs, events and approval queue.
+- [ ] Use real persisted data, clear ownership and truthful status labels.
+- [ ] Avoid simulated activity or fabricated metrics.
 
-- [ ] GitHub API.
-- [ ] Google Calendar API.
-- [ ] Gmail API.
+**Definition of done:** One operational view of engineering work using persisted, permission-checked data.
+
+### Cross-cutting production hardening
+
+- [ ] Least-privileged runtime database role and verified identity propagation.
+- [ ] PostgreSQL RLS policy design and end-to-end isolation tests.
+- [ ] Live GitHub and model-provider verification.
+- [ ] Agent execution evaluations and regression tests.
+- [ ] Structured logs, tracing, error monitoring and latency/cost measurement.
+- [ ] Controlled migration, deployment and rollback procedures.
+- [ ] Integration credential encryption and secret-management design.
+- [ ] LLM model/provider failover with tool compatibility and streaming-safe retries.
+- [ ] Document data-sharing implications when requests use third-party providers.
+
+### Later integrations and automation
+
+- [ ] Google Calendar.
+- [ ] Gmail.
 - [ ] External notifications.
-- [ ] Cross-application workflows.
+- [ ] Scheduled project monitoring and background execution.
 
-### Phase 5 — Production Reliability
-
-- [ ] PostgreSQL RLS policies.
-- [ ] Least-privileged database access.
-- [ ] Cross-user isolation testing.
-- [ ] Agent execution evaluations.
-- [ ] Cost and latency monitoring.
-- [ ] Integration credential management.
-- [ ] Audit logging.
-- [ ] Background worker deployment.
-
----
+Do not introduce Kafka, Redis, Kubernetes or a separate operational database without a measured requirement. Prioritize a complete, secure project-to-task workflow before expanding integrations.
 
 ## 18. Contributing
 
