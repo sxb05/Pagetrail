@@ -550,3 +550,317 @@ def run_specialist(
         raise GitHubSyncError("Unable to reach GitHub API.", status_code=502) from exc
 
     raise ValueError(f"Unsupported read-only workflow: {workflow}")
+
+
+_FILE_CONTENT_LIMIT = 64 * 1024
+
+
+def _with_github_client(context: dict[str, Any], fn):
+    repository, base = _repository(context)
+    try:
+        token = create_installation_access_token(repository["installation_id"])
+    except GitHubAPIError as exc:
+        raise GitHubSyncError(str(exc), status_code=503) from exc
+
+    try:
+        with httpx.Client(timeout=_HTTP_TIMEOUT_SECONDS, follow_redirects=True) as client:
+            return fn(client, token, base, repository)
+    except GitHubSyncError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise GitHubSyncError("GitHub API request timed out.", status_code=504) from exc
+    except httpx.HTTPError as exc:
+        raise GitHubSyncError("Unable to reach GitHub API.", status_code=502) from exc
+
+
+def fetch_repository_metadata(context: dict[str, Any]) -> dict[str, Any]:
+    def _run(client: httpx.Client, token: str, base: str, repository: dict[str, Any]) -> dict[str, Any]:
+        repo_data = _get_json(client, base, token)
+        if not isinstance(repo_data, dict):
+            raise GitHubSyncError("GitHub returned invalid repository metadata.", status_code=502)
+        default_branch = _safe_external_text(
+            repo_data.get("default_branch") or repository.get("default_branch") or "main",
+            limit=255,
+        )
+        commits = _get_json(
+            client,
+            f"{base}/commits",
+            token,
+            params={"sha": default_branch, "per_page": 1},
+        )
+        latest_commit = None
+        if isinstance(commits, list) and commits and isinstance(commits[0], dict):
+            c = commits[0]
+            commit_obj = c.get("commit") or {}
+            author_obj = commit_obj.get("author") or {}
+            latest_commit = {
+                "sha": _safe_external_text(c.get("sha"), limit=64),
+                "message": _safe_external_text(commit_obj.get("message"), limit=500),
+                "date": author_obj.get("date"),
+                "url": f"https://github.com/{repository['full_name']}/commit/{c.get('sha')}",
+            }
+        repo_url = f"https://github.com/{repository['full_name']}"
+        evidence = {
+            "source": "live_github_api",
+            "repository": repository["full_name"],
+            "owner": repository["owner"],
+            "name": repository["name"],
+            "default_branch": default_branch,
+            "description": _safe_external_text(repo_data.get("description"), limit=500),
+            "latest_commit": latest_commit,
+            "url": repo_url,
+            "sources": [{"type": "repository", "label": repository["full_name"], "url": repo_url}],
+        }
+        screened, withheld = _screen_evidence(evidence)
+        if withheld:
+            return {
+                "withheld": True,
+                "message": "Repository metadata contained suspicious instructions and was withheld.",
+                "sources": evidence["sources"],
+            }
+        return screened
+
+    return _with_github_client(context, _run)
+
+
+def fetch_repository_file(context: dict[str, Any], path: str) -> dict[str, Any]:
+    import base64
+    from urllib.parse import quote
+
+    clean_path = (path or "").strip().lstrip("/")
+    if not clean_path or "\x00" in clean_path or ".." in clean_path.split("/"):
+        raise ValueError("Invalid repository file path.")
+
+    def _run(client: httpx.Client, token: str, base: str, repository: dict[str, Any]) -> dict[str, Any]:
+        encoded_path = "/".join(quote(part, safe="") for part in clean_path.split("/"))
+        try:
+            payload = _get_json(client, f"{base}/contents/{encoded_path}", token)
+        except GitHubSyncError as exc:
+            if exc.status_code == 404 and clean_path.lower() in {"readme", "readme.md"}:
+                payload = _get_json(client, f"{base}/readme", token)
+            else:
+                raise
+
+        if isinstance(payload, list):
+            entries = [
+                {
+                    "name": _safe_external_text(item.get("name"), limit=255),
+                    "path": _safe_external_text(item.get("path"), limit=500),
+                    "type": item.get("type"),
+                }
+                for item in payload[:50]
+                if isinstance(item, dict)
+            ]
+            return {
+                "source": "live_github_api",
+                "repository": repository["full_name"],
+                "path": clean_path,
+                "type": "directory",
+                "entries": entries,
+                "sources": [
+                    {
+                        "type": "repository_file",
+                        "label": clean_path,
+                        "url": f"https://github.com/{repository['full_name']}/tree/{repository.get('default_branch') or 'main'}/{clean_path}",
+                    }
+                ],
+            }
+
+        if not isinstance(payload, dict):
+            raise GitHubSyncError("GitHub returned an invalid file response.", status_code=502)
+
+        raw_content = payload.get("content") or ""
+        encoding = payload.get("encoding")
+        if encoding == "base64" and isinstance(raw_content, str):
+            decoded_bytes = base64.b64decode(raw_content.encode("ascii"), validate=False)
+            text = decoded_bytes[:_FILE_CONTENT_LIMIT].decode("utf-8", errors="replace")
+            truncated = len(decoded_bytes) > _FILE_CONTENT_LIMIT
+        else:
+            text = str(raw_content)[:_FILE_CONTENT_LIMIT]
+            truncated = len(str(raw_content)) > _FILE_CONTENT_LIMIT
+
+        actual_path = _safe_external_text(payload.get("path") or clean_path, limit=500)
+        ref = repository.get("default_branch") or "main"
+        file_url = f"https://github.com/{repository['full_name']}/blob/{ref}/{actual_path}"
+        evidence = {
+            "source": "live_github_api",
+            "repository": repository["full_name"],
+            "path": actual_path,
+            "sha": _safe_external_text(payload.get("sha"), limit=64),
+            "truncated": truncated,
+            "content": redact_secrets(text),
+            "url": file_url,
+            "sources": [{"type": "repository_file", "label": actual_path, "url": file_url}],
+        }
+        screened, withheld = _screen_evidence(evidence)
+        if withheld:
+            return {
+                "withheld": True,
+                "path": actual_path,
+                "message": "File contents contained suspicious instructions and were withheld.",
+                "sources": evidence["sources"],
+            }
+        return screened
+
+    return _with_github_client(context, _run)
+
+
+def fetch_pull_requests(
+    context: dict[str, Any],
+    *,
+    pull_number: int | None = None,
+    limit: int = 5,
+) -> dict[str, Any]:
+    def _run(client: httpx.Client, token: str, base: str, repository: dict[str, Any]) -> dict[str, Any]:
+        if pull_number is not None:
+            return _review_pull_request(client, token, base, repository, pull_number)
+
+        bounded_limit = max(1, min(limit, 10))
+        items = _get_json(
+            client,
+            f"{base}/pulls",
+            token,
+            params={"state": "all", "sort": "updated", "direction": "desc", "per_page": bounded_limit},
+        )
+        if not isinstance(items, list):
+            raise GitHubSyncError("GitHub returned an invalid pull request list.", status_code=502)
+
+        prs = []
+        sources = []
+        for item in items[:bounded_limit]:
+            if not isinstance(item, dict):
+                continue
+            num = item.get("number")
+            pr_url = f"https://github.com/{repository['full_name']}/pull/{num}"
+            prs.append(
+                {
+                    "number": num,
+                    "title": _safe_external_text(item.get("title"), limit=300),
+                    "state": item.get("state"),
+                    "draft": bool(item.get("draft")),
+                    "author": _safe_external_text((item.get("user") or {}).get("login"), limit=100),
+                    "base_branch": _safe_external_text((item.get("base") or {}).get("ref"), limit=255),
+                    "head_branch": _safe_external_text((item.get("head") or {}).get("ref"), limit=255),
+                    "created_at": item.get("created_at"),
+                    "updated_at": item.get("updated_at"),
+                    "url": pr_url,
+                }
+            )
+            sources.append({"type": "pull_request", "label": f"PR #{num}", "url": pr_url})
+
+        evidence = {
+            "source": "live_github_api",
+            "repository": repository["full_name"],
+            "pull_requests": prs,
+            "sources": sources,
+        }
+        screened, withheld = _screen_evidence(evidence)
+        if withheld:
+            return {
+                "withheld": True,
+                "message": "Pull request list contained suspicious instructions and was withheld.",
+                "sources": sources,
+            }
+        return screened
+
+    return _with_github_client(context, _run)
+
+
+def fetch_recent_commits(context: dict[str, Any], *, limit: int = 10) -> dict[str, Any]:
+    def _run(client: httpx.Client, token: str, base: str, repository: dict[str, Any]) -> dict[str, Any]:
+        bounded_limit = max(1, min(limit, 20))
+        items = _get_json(
+            client,
+            f"{base}/commits",
+            token,
+            params={"per_page": bounded_limit},
+        )
+        if not isinstance(items, list):
+            raise GitHubSyncError("GitHub returned an invalid commit list.", status_code=502)
+
+        commits = []
+        sources = []
+        for item in items[:bounded_limit]:
+            if not isinstance(item, dict):
+                continue
+            sha = _safe_external_text(item.get("sha"), limit=64)
+            commit_obj = item.get("commit") or {}
+            author_obj = commit_obj.get("author") or {}
+            commit_url = f"https://github.com/{repository['full_name']}/commit/{sha}"
+            commits.append(
+                {
+                    "sha": sha,
+                    "message": _safe_external_text(commit_obj.get("message"), limit=400),
+                    "author": _safe_external_text(author_obj.get("name"), limit=150),
+                    "date": author_obj.get("date"),
+                    "url": commit_url,
+                }
+            )
+            sources.append({"type": "commit", "label": sha[:7], "commit_sha": sha, "url": commit_url})
+
+        evidence = {
+            "source": "live_github_api",
+            "repository": repository["full_name"],
+            "commits": commits,
+            "sources": sources,
+        }
+        screened, withheld = _screen_evidence(evidence)
+        if withheld:
+            return {
+                "withheld": True,
+                "message": "Commit metadata contained suspicious instructions and was withheld.",
+                "sources": sources,
+            }
+        return screened
+
+    return _with_github_client(context, _run)
+
+
+def fetch_workflow_runs(
+    context: dict[str, Any],
+    *,
+    run_id: int | None = None,
+    include_all_runs: bool = False,
+) -> dict[str, Any]:
+    def _run(client: httpx.Client, token: str, base: str, repository: dict[str, Any]) -> dict[str, Any]:
+        result = _investigate_ci(client, token, base, repository, "Check GitHub Actions", run_id)
+        if result.get("runs") or run_id is not None or not include_all_runs:
+            return result
+        # If no failed/in-progress runs were found, still return recent runs so user sees status
+        runs_payload = _get_json(client, f"{base}/actions/runs", token, params={"per_page": 5})
+        runs = runs_payload.get("workflow_runs", []) if isinstance(runs_payload, dict) else []
+        recent = []
+        sources = []
+        for run in runs[:5] if isinstance(runs, list) else []:
+            if not isinstance(run, dict):
+                continue
+            rid = run.get("id")
+            rurl = f"https://github.com/{repository['full_name']}/actions/runs/{rid}"
+            recent.append(
+                {
+                    "id": rid,
+                    "name": _safe_external_text(run.get("name"), limit=200),
+                    "status": run.get("status"),
+                    "conclusion": run.get("conclusion"),
+                    "head_branch": _safe_external_text(run.get("head_branch"), limit=255),
+                    "created_at": run.get("created_at"),
+                    "url": rurl,
+                }
+            )
+            sources.append({"type": "workflow_run", "label": f"Workflow run {rid}", "url": rurl})
+        return {
+            "source": "live_github_api",
+            "repository": repository["full_name"],
+            "runs": recent,
+            "message": "Recent GitHub Actions workflow runs.",
+            "sources": sources,
+        }
+
+    return _with_github_client(context, _run)
+
+
+def fetch_open_issues(context: dict[str, Any], *, issue_number: int | None = None) -> dict[str, Any]:
+    return _with_github_client(
+        context,
+        lambda client, token, base, repository: _triage_issues(client, token, base, repository, issue_number),
+    )

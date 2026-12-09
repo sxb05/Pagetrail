@@ -39,6 +39,7 @@ from app.services.engineering_context import (
 )
 from app.services.engineering_specialists import classify_workflow
 from app.services.llm_router import get_last_routing_decision, reset_routing_decision
+from app.services.tools import get_tool_sources, reset_tool_sources
 from app.services.github_sync import GitHubSyncError
 from app.services.project_operations import get_project
 from app.services.rag import (
@@ -483,6 +484,11 @@ def _build_response_sources(
                     "url": scan_url,
                 }
             )
+    for item in get_tool_sources():
+        key = (item.get("type"), item.get("label"), item.get("url"))
+        if key not in seen_source_keys:
+            seen_source_keys.add(key)
+            sources.append(item)
     return sources
 
 
@@ -637,6 +643,7 @@ def chat(
             from app.services.agent import get_agent
 
             reset_routing_decision()
+            reset_tool_sources()
             agent = get_agent(request.model)
             checkpoint_thread_id = build_checkpoint_thread_id(current_user.id, request.thread_id)
 
@@ -897,6 +904,7 @@ def chat_stream(
                 from app.services.agent import get_agent
 
                 reset_routing_decision()
+                reset_tool_sources()
                 agent = get_agent(request.model)
                 checkpoint_thread_id = build_checkpoint_thread_id(current_user.id, request.thread_id)
                 graph_input = {
