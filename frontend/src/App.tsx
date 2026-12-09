@@ -265,7 +265,7 @@ function AuthPage({
     <main className="login-page">
       <Aurora
         className="auth-aurora"
-        colorStops={["#5227FF", "#7cff67", "#5227FF"]}
+        colorStops={["#f07836", "#d95b1e", "#f5a572"]}
         amplitude={1}
         blend={0.5}
         height={0.45}

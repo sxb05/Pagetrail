@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img" aria-labelledby="title desc">
+<title id="title">Project Knowledge</title><desc id="desc">Illustrative Pagetrail product interface concept for Project Knowledge.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#202127"/><stop offset="1" stop-color="#17181d"/></linearGradient>
+ <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#86a8e8"/><stop offset="1" stop-color="#c96b35"/></linearGradient>
+ <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#86a8e8" stop-opacity=".28"/><stop offset="1" stop-color="#86a8e8" stop-opacity="0"/></linearGradient>
+ <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur stdDeviation="20"/></filter>
+</defs>
+<rect width="1200" height="800" rx="34" fill="url(#bg)"/>
+<circle cx="1000" cy="85" r="280" fill="url(#glow)" filter="url(#shadow)"/>
+<rect x="38" y="34" width="1124" height="732" rx="24" fill="#191a20" stroke="#393b44" stroke-width="2"/>
+<rect x="38" y="34" width="1124" height="68" rx="24" fill="#202229"/>
+<path d="M38 102H1162" stroke="#353741" stroke-width="2"/>
+<circle cx="76" cy="68" r="8" fill="#e47b76"/><circle cx="104" cy="68" r="8" fill="#dfb46d"/><circle cx="132" cy="68" r="8" fill="#63c99a"/>
+<rect x="180" y="52" width="24" height="24" rx="7" fill="url(#accent)"/><path d="M187 64l5 5 7-10" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="216" y="72" font-family="Inter,Arial,sans-serif" font-size="23" font-weight="700" fill="#f3f1ed">pagetrail</text>
+<rect x="970" y="52" width="148" height="30" rx="15" fill="#2b2d35" stroke="#41434d"/><circle cx="990" cy="67" r="5" fill="#63c99a"/><text x="1005" y="73" font-family="Inter,Arial,sans-serif" font-size="13" fill="#c8cad0">Workspace</text>
+<rect x="58" y="122" width="190" height="570" rx="16" fill="#1d1f26" stroke="#343741"/>
+<text x="82" y="164" font-family="Inter,Arial" font-size="12" font-weight="700" letter-spacing="1.4" fill="#969aa5">WORKSPACE</text>
+<rect x="72" y="184" width="162" height="42" rx="10" fill="#30271f"/><rect x="84" y="196" width="18" height="18" rx="5" fill="#f18a45"/><text x="112" y="210" font-family="Inter,Arial" font-size="14" fill="#f3f1ed">Overview</text>
+<text x="112" y="267" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Projects</text><circle cx="92" cy="262" r="8" fill="#6b7280"/>
+<text x="112" y="315" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Repositories</text><path d="M84 306h16v15H84z M88 302h8" stroke="#858a96" fill="none" stroke-width="2"/>
+<text x="112" y="363" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Documents</text><path d="M85 348h12l5 5v16H85z M97 348v6h5" stroke="#858a96" fill="none" stroke-width="2"/>
+<text x="82" y="430" font-family="Inter,Arial" font-size="12" font-weight="700" letter-spacing="1.4" fill="#969aa5">ENGINEERING</text>
+<text x="112" y="475" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Pull requests</text><path d="M84 466h16M92 458v16" stroke="#858a96" stroke-width="2"/>
+<text x="112" y="523" font-family="Inter,Arial" font-size="14" fill="#a7aab3">CI / CD</text><circle cx="92" cy="518" r="8" stroke="#858a96" fill="none" stroke-width="2"/>
+<text x="112" y="571" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Issues</text><path d="M92 558v10m0 6v1" stroke="#858a96" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="91" cy="638" r="16" fill="#35313a"/><text x="91" y="643" font-family="Inter,Arial" font-size="12" text-anchor="middle" fill="#f3f1ed">SB</text><text x="116" y="635" font-family="Inter,Arial" font-size="13" fill="#f3f1ed">My workspace</text><text x="116" y="653" font-family="Inter,Arial" font-size="11" fill="#969aa5">Personal account</text>
+<text x="286" y="158" font-family="Inter,Arial" font-size="14" fill="#969aa5">PROJECT / KNOWLEDGE</text><text x="286" y="202" font-family="Inter,Arial" font-size="31" font-weight="700" fill="#f3f1ed">Project knowledge</text><text x="286" y="232" font-family="Inter,Arial" font-size="15" fill="#969aa5">Find the right evidence across project documents.</text>
+<rect x="286" y="265" width="844" height="64" rx="14" fill="#242630" stroke="#46434a"/><circle cx="319" cy="297" r="10" stroke="#969aa5" stroke-width="2" fill="none"/><path d="M326 304l9 9" stroke="#969aa5" stroke-width="2"/><text x="352" y="303" font-family="Inter,Arial" font-size="15" fill="#aeb1ba">Search project documents, decisions and specifications…</text>
+<rect x="286" y="350" width="360" height="300" rx="16" fill="#202229" stroke="#343741"/><text x="312" y="389" font-family="Inter,Arial" font-size="17" font-weight="600" fill="#f3f1ed">Project documents</text>
+<rect x="312" y="415" width="308" height="58" rx="10" fill="#292b34"/><rect x="328" y="428" width="30" height="32" rx="5" fill="#683a3a"/><text x="343" y="449" text-anchor="middle" font-family="Inter,Arial" font-size="10" font-weight="700" fill="#ffd1cb">PDF</text><text x="373" y="439" font-family="Inter,Arial" font-size="13" fill="#f3f1ed">Architecture notes.pdf</text><text x="373" y="458" font-family="Inter,Arial" font-size="11" fill="#969aa5">Indexed · 18 chunks</text>
+<rect x="312" y="485" width="308" height="58" rx="10" fill="#292b34"/><rect x="328" y="498" width="30" height="32" rx="5" fill="#344b39"/><text x="343" y="519" text-anchor="middle" font-family="Inter,Arial" font-size="10" font-weight="700" fill="#c9f3d9">MD</text><text x="373" y="509" font-family="Inter,Arial" font-size="13" fill="#f3f1ed">Product requirements.md</text><text x="373" y="528" font-family="Inter,Arial" font-size="11" fill="#969aa5">Indexed · 12 chunks</text>
+<rect x="312" y="555" width="308" height="58" rx="10" fill="#292b34"/><rect x="328" y="568" width="30" height="32" rx="5" fill="#3c4664"/><text x="343" y="589" text-anchor="middle" font-family="Inter,Arial" font-size="10" font-weight="700" fill="#d5e3ff">DOC</text><text x="373" y="579" font-family="Inter,Arial" font-size="13" fill="#f3f1ed">Meeting summary.docx</text><text x="373" y="598" font-family="Inter,Arial" font-size="11" fill="#969aa5">Indexed · 9 chunks</text>
+<rect x="665" y="350" width="465" height="300" rx="16" fill="#202229" stroke="#343741"/><text x="692" y="389" font-family="Inter,Arial" font-size="17" font-weight="600" fill="#f3f1ed">Retrieved evidence</text><rect x="692" y="412" width="410" height="78" rx="10" fill="#292b34"/><text x="712" y="439" font-family="Inter,Arial" font-size="12" fill="#f18a45">MATCH 01 · ARCHITECTURE NOTES</text><text x="712" y="464" font-family="Inter,Arial" font-size="13" fill="#e1e0dc">“Use one orchestrator with bounded specialist workflows…”</text><rect x="692" y="503" width="410" height="78" rx="10" fill="#292b34"/><text x="712" y="530" font-family="Inter,Arial" font-size="12" fill="#86a8e8">MATCH 02 · PRODUCT REQUIREMENTS</text><text x="712" y="555" font-family="Inter,Arial" font-size="13" fill="#e1e0dc">“Require approval before consequential project actions…”</text><text x="692" y="616" font-family="Inter,Arial" font-size="12" fill="#969aa5">Scoped to the authenticated project context</text>
+<text x="72" y="735" font-family="Inter,Arial,sans-serif" font-size="13" letter-spacing="2" fill="#737783">PAGETRAIL  /  PROJECT KNOWLEDGE</text>
+<text x="1124" y="735" font-family="Inter,Arial,sans-serif" font-size="13" text-anchor="end" fill="#747783">PRODUCT CONCEPT</text>
+</svg>

@@ -334,6 +334,99 @@ def test_openai_compatible_adapter_tool_calling(monkeypatch):
     assert result.tool_calls[0]["args"] == {"ticket_id": "PT-42"}
 
 
+def test_selected_gemini_model_succeeds_without_fallback(monkeypatch):
+    calls: list[str] = []
+
+    def fake_factory(entry, **_kwargs):
+        def run(_mode, _msgs):
+            calls.append(entry.model_id)
+            return AIMessage(content="primary ok")
+
+        return StubChatModel(behavior=run)
+
+    monkeypatch.setattr(llm_router, "create_provider_chat_model", fake_factory)
+    routed = get_routed_chat_model("gemini-2.5-flash")
+    out = routed.invoke([HumanMessage(content="Hello")])
+    assert out.content == "primary ok"
+    assert calls == ["gemini-2.5-flash"]
+    decision = llm_router.get_last_routing_decision()
+    assert decision is not None
+    assert decision.requested_model == "gemini-2.5-flash"
+    assert decision.fallback_used is False
+
+
+def test_missing_optional_credentials_are_skipped():
+    chain = llm_registry.build_candidate_chain("gemini-2.5-flash", require_tools=True)
+    assert len(chain) >= 1
+    assert chain[0].model_id == "gemini-2.5-flash"
+    assert {entry.provider for entry in chain} == {"gemini"}
+
+
+def test_invalid_credentials_and_timeouts_are_classified():
+    auth = classify_llm_error(FakeHTTPStatusError(401, "invalid api key sk-secret"))
+    assert auth.category == FailureCategory.AUTH_ERROR
+    assert auth.account_wide is True
+    assert "sk-secret" not in auth.safe_message
+
+    timeout = classify_llm_error(TimeoutError("deadline exceeded while calling provider"))
+    assert timeout.category == FailureCategory.TIMEOUT
+    assert timeout.retryable is True
+
+
+def test_embeddings_are_not_part_of_chat_failover():
+    from app.services import rag
+
+    assert rag.EMBEDDING_DIM == 3072
+    source = rag._get_embeddings.__wrapped__.__code__.co_consts
+    assert "gemini-embedding-001" in source
+    assert "cloudflare" not in rag._get_embeddings.__wrapped__.__code__.co_names
+
+
+def test_routed_model_preserves_github_tool_calls_without_executing_them(monkeypatch):
+    from app.services.tools import tools as agent_tools
+
+    github_tools = [
+        tool
+        for tool in agent_tools
+        if tool.name.startswith("github_")
+    ]
+    assert {tool.name for tool in github_tools} == {
+        "github_repository_metadata",
+        "github_read_file",
+        "github_pull_requests",
+        "github_recent_commits",
+        "github_workflow_runs",
+        "github_open_issues",
+    }
+    executed: list[str] = []
+    for tool in github_tools:
+        monkeypatch.setattr(tool, "func", lambda *args, _name=tool.name, **kwargs: executed.append(_name))
+
+    def fake_factory(entry, **_kwargs):
+        def run(_mode, _msgs):
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "github_read_file",
+                        "args": {"path": "README.md"},
+                        "id": "call_readme",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        return StubChatModel(behavior=run)
+
+    monkeypatch.setattr(llm_router, "create_provider_chat_model", fake_factory)
+    routed = get_routed_chat_model("gemini-2.5-flash").bind_tools(github_tools)
+    result = routed.invoke([HumanMessage(content="Summarize the README.")])
+    assert result.tool_calls[0]["id"] == "call_readme"
+    assert result.tool_calls[0]["name"] == "github_read_file"
+    assert result.tool_calls[0]["args"] == {"path": "README.md"}
+    assert executed == []
+
+
 def test_all_providers_failed_raises_explicit_error(monkeypatch):
     def always_fail(entry, **_kwargs):
         def run(_mode, _msgs):

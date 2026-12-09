@@ -5,49 +5,12 @@ import { Renderer, Program, Mesh, Triangle, Plane, Texture, RenderTarget } from 
 
 import './FlexCarousel.css';
 
-const photo = (id: string) => `https://images.unsplash.com/${id}?w=1200&q=80&auto=format&fit=max`;
-
 export type FlexCarouselItem = {
   src: string;
   alt?: string;
   title?: string;
   subtitle?: string;
 };
-
-const DEFAULT_ITEMS: FlexCarouselItem[] = [
-  {
-    src: photo('photo-1737071371043-761e02b1ef95'),
-    alt: 'An iridescent chrome sculpture of a head',
-    title: 'Iridescence'
-  },
-  {
-    src: photo('photo-1693645325828-62cd35c8da8f'),
-    alt: 'A person in dark clothes standing in front of a white backdrop',
-    title: 'White Room'
-  },
-  { src: photo('photo-1739056238917-d89cd05c48d5'), alt: 'A twisted chrome form on black', title: 'Liquid Metal' },
-  { src: photo('photo-1747191092806-c7da11881986'), alt: 'A clay bust shown in profile', title: 'Clay Study' },
-  { src: photo('photo-1605034313761-73ea4a0cfbf3'), alt: 'Black and white low top sneakers', title: 'Low Tops' },
-  { src: photo('photo-1495462911434-be47104d70fa'), alt: 'A woman in a wide black hat', title: 'Brim' },
-  {
-    src: photo('photo-1786835568925-20cd20007ed0'),
-    alt: 'Three swirling shapes in white, gold and silver on grey',
-    title: 'Three Forms'
-  },
-  { src: photo('photo-1770249196550-ff6c641165cb'), alt: 'A chrome humanoid sculpture', title: 'Automaton' },
-  {
-    src: photo('photo-1787181875088-087d612262a7'),
-    alt: 'A black textured sculpture with an opening at its center',
-    title: 'Obsidian'
-  },
-  {
-    src: photo('photo-1770062422885-2dfcbe8fb65b'),
-    alt: 'A woman in a white shirt crouching on a dark set',
-    title: 'Poise'
-  },
-  { src: photo('photo-1726910133626-9b573eca70ff'), alt: 'Black curved shapes stacked like a fan', title: 'Fins' },
-  { src: photo('photo-1604854574958-59047362c165'), alt: 'A white plaster bust on a black table', title: 'Plaster' }
-];
 
 type PresetName = 'liquid' | 'ribbon' | 'vortex' | 'arch';
 type CurlMode = 'twist' | 'rise' | 'fall';
@@ -282,7 +245,7 @@ const Digits = ({ value }: { value: number }) => (
 export type FlexCarouselProps = {
   items?: FlexCarouselItem[];
   preset?: PresetName;
-  intro?: 'rise' | 'bloom' | 'spin' | 'deal' | 'none';
+  intro?: 'rise' | 'bloom' | 'spin' | 'deal' | 'fade' | 'none';
   cardHeight?: number;
   gap?: number;
   radius?: number;
@@ -310,7 +273,7 @@ export type FlexCarouselProps = {
 };
 
 const FlexCarousel = ({
-  items = DEFAULT_ITEMS,
+  items = [],
   preset = 'liquid',
   intro = 'rise',
   cardHeight = 0.5,
@@ -367,12 +330,15 @@ const FlexCarousel = ({
   const [active, setActive] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [focusOpen, setFocusOpen] = useState(false);
+  const [webglAvailable, setWebglAvailable] = useState<boolean | null>(null);
 
   const base = BEND_PRESETS[preset] || BEND_PRESETS.liquid;
   const pick = <K extends keyof PresetConfig>(value: PresetConfig[K] | undefined | null, key: K): PresetConfig[K] =>
     value === undefined || value === null ? base[key] : value;
 
-  const list = items && items.length ? items : DEFAULT_ITEMS;
+  const list = Array.isArray(items)
+    ? items.filter(item => Boolean(item && typeof item.src === 'string' && item.src.trim()))
+    : [];
   const itemsKey = list.map(item => item.src).join('|');
 
   useEffect(() => {
@@ -411,16 +377,24 @@ const FlexCarousel = ({
     const container = containerRef.current;
     if (!container) return undefined;
 
-    const renderer = new Renderer({
-      dpr: Math.min(window.devicePixelRatio || 1, 2),
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-      depth: false
-    });
+    let renderer: Renderer;
+    try {
+      renderer = new Renderer({
+        dpr: Math.min(window.devicePixelRatio || 1, 2),
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false
+      });
+    } catch (error) {
+      console.warn('Pagetrail carousel: WebGL could not be initialized; using the static showcase.', error);
+      setWebglAvailable(false);
+      return undefined;
+    }
     const gl = renderer.gl;
     if (!renderer.isWebgl2) {
       gl.getExtension('WEBGL_lose_context')?.loseContext();
+      setWebglAvailable(false);
       return undefined;
     }
     gl.clearColor(0, 0, 0, 0);
@@ -430,6 +404,7 @@ const FlexCarousel = ({
     canvas.style.height = '100%';
     canvas.setAttribute('aria-hidden', 'true');
     container.prepend(canvas);
+    setWebglAvailable(true);
 
     const cardProgram = new Program(gl, {
       vertex: cardVertex,
@@ -632,9 +607,11 @@ const FlexCarousel = ({
       focus.v = 0;
       focus.pending = -1;
       setFocusOpen(false);
+      setActive(0);
+      setRevealed(next.length === 0);
       introState.readyAt = performance.now();
       dirty = true;
-      start();
+      if (slots.length) start();
     };
 
     const metrics = (s: NonNullable<typeof settingsRef.current>): Metrics => {
@@ -816,10 +793,7 @@ const FlexCarousel = ({
       const s = settingsRef.current;
       const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
       last = now;
-      if (!s || !slots.length) {
-        if (visible) raf = requestAnimationFrame(frame);
-        return;
-      }
+      if (!s || !slots.length) return;
 
       const m = metrics(s);
       const n = slots.length;
@@ -1350,10 +1324,37 @@ const FlexCarousel = ({
       }}
       role="region"
       aria-roledescription="carousel"
-      aria-label="Image carousel"
-      tabIndex={0}
+      aria-label="Pagetrail product feature showcase"
+      tabIndex={list.length ? 0 : -1}
     >
-      {captions && current && revealed && (
+      {webglAvailable === false && list.length > 0 && (
+        <div className="flex-carousel__fallback" aria-label="Pagetrail feature cards">
+          {list.map((item, index) => (
+            <article className="flex-carousel__fallback-card" key={`${item.src}-${index}`}>
+              <img
+                src={item.src}
+                alt={item.alt || item.title || `Pagetrail feature ${index + 1}`}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+              />
+              {(item.title || item.subtitle) && (
+                <div className="flex-carousel__fallback-copy">
+                  {item.title && <strong>{item.title}</strong>}
+                  {item.subtitle && <span>{item.subtitle}</span>}
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+      {list.length === 0 && (
+        <div className="flex-carousel__empty" role="status">
+          <strong>Pagetrail in motion</strong>
+          <span>Add showcase items to display product capabilities.</span>
+        </div>
+      )}
+      {webglAvailable !== false && captions && current && revealed && (
         <div className="flex-carousel__caption" aria-hidden="true">
           <span key={active} className="flex-carousel__title">
             {current.title || current.alt}
@@ -1367,7 +1368,7 @@ const FlexCarousel = ({
         </div>
       )}
       <div className="flex-carousel__live" aria-live="polite" aria-atomic="true">
-        {`${label}, ${active + 1} of ${list.length}`}
+        {list.length ? `${label}, ${active + 1} of ${list.length}` : 'No Pagetrail showcase items configured.'}
       </div>
     </div>
   );

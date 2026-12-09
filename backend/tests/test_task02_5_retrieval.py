@@ -26,7 +26,7 @@ from app.db.models import (
     User,
 )
 from app.main import app
-from app.services import engineering_context, engineering_specialists, rag, tools
+from app.services import engineering_context, engineering_intent, engineering_specialists, rag, tools
 
 
 @pytest.fixture()
@@ -334,4 +334,74 @@ def test_github_tools_live_retrieval_authorization_and_untrusted_screening(retri
         db.commit()
     revoked = tools.github_open_issues.func(runtime=rt_repo1)
     assert "error" in revoked
+
+
+def test_deterministic_routing_runs_only_matching_github_tools_once(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    def _record(name):
+        def _run(runtime, **kwargs):
+            calls.append((name, kwargs))
+            if name == "github_workflow_runs":
+                return {"error": "GitHub API rate limit exceeded.", "sources": []}
+            return {"ok": True, "tool": name, "sources": [{"type": "github", "label": name}]}
+
+        return _run
+
+    for tool_name in (
+        "github_repository_metadata",
+        "github_read_file",
+        "github_pull_requests",
+        "github_recent_commits",
+        "github_workflow_runs",
+        "github_open_issues",
+    ):
+        monkeypatch.setattr(getattr(tools, tool_name), "func", _record(tool_name))
+
+    readme_plan = engineering_intent.plan_engineering_retrieval(
+        "Summarize the README.",
+        context_type="repository",
+    )
+    assert [step.name for step in readme_plan] == ["github_read_file"]
+    assert readme_plan[0].arguments["path"] == "README.md"
+
+    assert engineering_intent.plan_engineering_retrieval(
+        "Summarize the README.",
+        context_type="project",
+    ) == []
+    assert engineering_intent.plan_engineering_retrieval(
+        "What is 2 + 2?",
+        context_type="repository",
+    ) == []
+
+    multi = engineering_intent.plan_engineering_retrieval(
+        "Inspect PR #14, find recent commits, investigate failed GitHub Actions, and list open issues.",
+        context_type="repository",
+    )
+    assert [step.name for step in multi] == [
+        "github_pull_requests",
+        "github_recent_commits",
+        "github_workflow_runs",
+        "github_open_issues",
+    ]
+
+    config = {"configurable": {"context_type": "repository", "user_id": 1, "project_id": 1, "repository_id": 1, "conversation_thread_id": "t"}}
+    evidence, signatures = engineering_intent.execute_planned_retrieval(multi, config)
+    assert [item["status"] for item in evidence] == ["ok", "ok", "error", "ok"]
+    assert evidence[2]["error"]
+    assert len(calls) == 4
+
+    evidence_again, _ = engineering_intent.execute_planned_retrieval([], config)
+    assert evidence_again == []
+    assert len(calls) == 4
+
+    duplicate = engineering_intent.tool_call_signature(
+        "github_pull_requests",
+        {"pull_number": 14},
+    )
+    assert duplicate in signatures
+    assert engineering_intent.tool_call_signature(
+        "github_open_issues",
+        {},
+    ) in signatures
 

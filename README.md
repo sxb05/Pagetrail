@@ -55,16 +55,33 @@ The existing application provides the knowledge and conversational foundation fo
 
 | Module | Implemented Functionality |
 |---|---|
-| Document Intelligence | PDF, DOCX, TXT and Markdown uploads and document-grounded conversations. |
-| RAG Pipeline | Text extraction, chunking, embeddings and semantic retrieval. |
-| AI Conversations | LangGraph-based conversational workflows using Gemini. |
-| Web Search | Tavily-powered external information retrieval. |
-| Long-term Memory | Persistent storage of information users explicitly ask the assistant to remember. |
-| Authentication | Registration, login and bearer-token protected routes. |
-| Conversation Management | Persistent messages and conversation history. |
-| Agent Persistence | LangGraph PostgreSQL checkpointing. |
-| Data Access | Application-level user ownership checks. |
-| Deployment | FastAPI, React, Docker and Render. |
+| Document Intelligence | PDF, DOCX, TXT and Markdown uploads for both conversation attachments and project-scoped knowledge (`POST /api/projects/{project_id}/documents/upload`). |
+| RAG Pipeline | Text extraction, chunking, `gemini-embedding-001` (`3072`-dim) embeddings, SQL-pre-filtered pgvector retrieval (`personal`, `project`, `repository`), and empty-scope embedding skip. |
+| AI Conversations & Streaming | Central LangGraph orchestrator (`route -> retrieve -> chatbot <-> guarded_tool_node` and `specialist -> specialist_response`), SSE streaming (`POST /api/chat/stream`), paginated history, and auto-growing composer. |
+| GitHub Integration & Live Tools | GitHub App installation, repository sync, read-only specialists, and live read-only LangGraph tools (metadata, files, PRs/diffs, commits, Actions runs/logs, open issues). |
+| Multi-Provider LLM Routing | `RoutedChatModel` with selected-model-first Gemini failover, optional external providers (Cloudflare Workers AI, Groq with billing gate, OpenRouter), circuit breakers, and SSE pre-token fallback safety. |
+| Web Search & Memory | Tavily web search and persistent user-scoped conversation memory. |
+| Authentication & Isolation | Registration, login, Google Sign-In, bearer-token protected routes, and transaction-local user/project authorization. |
+| Agent Persistence | LangGraph PostgreSQL checkpointing (`PostgresSaver`) and `AgentRun` / `AgentEvent` audit trails. |
+| Deployment & UI | FastAPI, React + TypeScript, Vite, self-hosted landing showcase (`FlexCarousel`), and Render deployment support. |
+
+### Progress Snapshot — December 9, 2026
+
+| Task / Area | Status | Verification Summary |
+|---|---|---|
+| **Task 02.5 — Project Context & Live GitHub Retrieval** | Implemented (branch `fix/chat-reliability-and-history-loading`) | Verified via automated backend tests with mocked GitHub HTTP responses and mocked 3072-dim embeddings (`test_task02_5_retrieval.py`, `test_task01_5_context_workspace.py`). Live GitHub App end-to-end verification requires active GitHub App credentials in the target environment. |
+| **Task 02.6 — Multi-Provider LLM Failover** | Implemented (branch `fix/chat-reliability-and-history-loading`) | Verified via mocked unit/integration tests (`test_llm_routing.py`) covering Gemini fallback, external provider skipping when unconfigured, account-wide auth/quota handling, circuit breakers, tool-call preservation, and pre-token vs mid-stream SSE safety. Live Cloudflare, Groq, and OpenRouter API calls are not executed in the offline test suite. |
+| **Task 03 — Project Coordinator** | **Planned** | Meeting-note/document task extraction with human-in-the-loop approval (`AgentApproval`), permission revalidation, and idempotent PostgreSQL task creation. |
+| **Task 04 — Remediation & Validation** | **Planned** | Controlled read-only diff generation, explicit human approval gate, isolated-branch patch application, test validation, and human-reviewed PR preparation. |
+| **Task 05 — Unified Engineering Operations Dashboard** | **Planned** | Consolidated project health, repository intelligence, CI/CD status, open issues, coordination tasks, and agent execution audit history with explicit live vs cached freshness. |
+
+### Production Readiness Requirements
+
+Before treating consequential engineering operations as production-ready, the following gates must be verified in the target environment:
+- **Authorization & PostgreSQL RLS:** Run `test_database_identity_postgres.py` against a dedicated PostgreSQL + pgvector instance (`PAGETRAIL_TEST_POSTGRES_URL`) to verify RLS, least-privilege runtime roles, and connection-pool identity isolation.
+- **Database Migration Governance:** Alembic remains the sole schema migration authority (`007_rag_scope` head); FastAPI startup and Render deploys must never run migrations automatically.
+- **Reliability & Observability:** Monitor structured routing/retrieval logs, source-level failures, and provider circuit-breaker state without logging API keys, prompts, or private documents.
+- **Live Integration & Browser QA:** Verify live GitHub App permissions/tokens, configured LLM provider keys, SSE streaming reconnects, and frontend production builds in the deployed environment.
 
 ---
 
