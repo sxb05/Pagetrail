@@ -58,6 +58,35 @@ The original document-chat foundation is established. Repository Intelligence an
 
 | Module | Existing functionality |
 |---|---|
+
+| Document Intelligence | PDF, DOCX, TXT and Markdown uploads for both conversation attachments and project-scoped knowledge (`POST /api/projects/{project_id}/documents/upload`). |
+| RAG Pipeline | Text extraction, chunking, `gemini-embedding-001` (`3072`-dim) embeddings, SQL-pre-filtered pgvector retrieval (`personal`, `project`, `repository`), and empty-scope embedding skip. |
+| AI Conversations & Streaming | Central LangGraph orchestrator (`route -> retrieve -> chatbot <-> guarded_tool_node` and `specialist -> specialist_response`), SSE streaming (`POST /api/chat/stream`), paginated history, and auto-growing composer. |
+| GitHub Integration & Live Tools | GitHub App installation, repository sync, read-only specialists, and live read-only LangGraph tools (metadata, files, PRs/diffs, commits, Actions runs/logs, open issues). |
+| Multi-Provider LLM Routing | `RoutedChatModel` with selected-model-first Gemini failover, optional external providers (Cloudflare Workers AI, Groq with billing gate, OpenRouter), circuit breakers, and SSE pre-token fallback safety. |
+| Web Search & Memory | Tavily web search and persistent user-scoped conversation memory. |
+| Authentication & Isolation | Registration, login, Google Sign-In, bearer-token protected routes, and transaction-local user/project authorization. |
+| Agent Persistence | LangGraph PostgreSQL checkpointing (`PostgresSaver`) and `AgentRun` / `AgentEvent` audit trails. |
+| Deployment & UI | FastAPI, React + TypeScript, Vite, self-hosted landing showcase (`FlexCarousel`), and Render deployment support. |
+
+### Progress Snapshot — December 9, 2026
+
+| Task / Area | Status | Verification Summary |
+|---|---|---|
+| **Task 02.5 — Project Context & Live GitHub Retrieval** | Implemented (branch `fix/chat-reliability-and-history-loading`) | Verified via automated backend tests with mocked GitHub HTTP responses and mocked 3072-dim embeddings (`test_task02_5_retrieval.py`, `test_task01_5_context_workspace.py`). Live GitHub App end-to-end verification requires active GitHub App credentials in the target environment. |
+| **Task 02.6 — Multi-Provider LLM Failover** | Implemented (branch `fix/chat-reliability-and-history-loading`) | Verified via mocked unit/integration tests (`test_llm_routing.py`) covering Gemini fallback, external provider skipping when unconfigured, account-wide auth/quota handling, circuit breakers, tool-call preservation, and pre-token vs mid-stream SSE safety. Live Cloudflare, Groq, and OpenRouter API calls are not executed in the offline test suite. |
+| **Task 03 — Project Coordinator** | **Planned** | Meeting-note/document task extraction with human-in-the-loop approval (`AgentApproval`), permission revalidation, and idempotent PostgreSQL task creation. |
+| **Task 04 — Remediation & Validation** | **Planned** | Controlled read-only diff generation, explicit human approval gate, isolated-branch patch application, test validation, and human-reviewed PR preparation. |
+| **Task 05 — Unified Engineering Operations Dashboard** | **Planned** | Consolidated project health, repository intelligence, CI/CD status, open issues, coordination tasks, and agent execution audit history with explicit live vs cached freshness. |
+
+### Production Readiness Requirements
+
+Before treating consequential engineering operations as production-ready, the following gates must be verified in the target environment:
+- **Authorization & PostgreSQL RLS:** Run `test_database_identity_postgres.py` against a dedicated PostgreSQL + pgvector instance (`PAGETRAIL_TEST_POSTGRES_URL`) to verify RLS, least-privilege runtime roles, and connection-pool identity isolation.
+- **Database Migration Governance:** Alembic remains the sole schema migration authority (`007_rag_scope` head); FastAPI startup and Render deploys must never run migrations automatically.
+- **Reliability & Observability:** Monitor structured routing/retrieval logs, source-level failures, and provider circuit-breaker state without logging API keys, prompts, or private documents.
+- **Live Integration & Browser QA:** Verify live GitHub App permissions/tokens, configured LLM provider keys, SSE streaming reconnects, and frontend production builds in the deployed environment.
+=======
 | Document Intelligence | PDF, DOCX, TXT and Markdown uploads, extraction and document-grounded conversations. |
 | RAG Pipeline | Chunking, Gemini embeddings, PostgreSQL/pgvector storage and cosine-distance retrieval. |
 | AI Conversations | LangGraph-based conversations using Google Gemini. |
@@ -69,6 +98,7 @@ The original document-chat foundation is established. Repository Intelligence an
 | Project Foundation | Organizations, memberships, projects, tasks, milestones, dependencies, notes and agent-operation data models are represented in the backend schema. |
 | GitHub Integration | GitHub App installation and project-linked repository foundation. |
 | Frontend State | TanStack Query v5 with session-scoped cache behavior. |
+
 
 ### Engineering-intelligence implementation status
 
@@ -481,8 +511,33 @@ DATABASE_PASSWORD=<password>
 # DATABASE_ADMIN_URL=postgresql+psycopg://<admin>:<password>@<host>:5432/<database>
 ALEMBIC_DATABASE_URL=postgresql+psycopg://<migration-user>:<password>@<host>:5432/<database>
 
-# Google Gemini
+# Google Gemini (required primary provider; embeddings remain gemini-embedding-001 @ 3072 dims)
 GEMINI_API_KEY=<gemini-api-key>
+
+# Optional Multi-Provider LLM Failover (all optional; missing keys skip safely)
+LLM_FAILOVER_ENABLED=true
+LLM_PROVIDER_PRIORITY=gemini,cloudflare,groq,openrouter
+LLM_GEMINI_FALLBACK_MODELS=gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.1-flash-lite
+LLM_FALLBACK_MAX_ATTEMPTS=5
+LLM_REQUEST_TIMEOUT_SECONDS=30.0
+LLM_CIRCUIT_BREAKER_THRESHOLD=3
+LLM_CIRCUIT_BREAKER_RECOVERY_SECONDS=60.0
+LLM_MODEL_DISCOVERY_ENABLED=false
+LLM_MODEL_DISCOVERY_TTL_SECONDS=300.0
+
+# Cloudflare Workers AI (Free tier: 10,000 neurons/day; Paid plan pay-as-you-go)
+# CLOUDFLARE_API_TOKEN=<cloudflare-api-token>
+# CLOUDFLARE_ACCOUNT_ID=<cloudflare-account-id>
+# LLM_CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
+
+# Groq (Developer/Paid billing required when enabled)
+# GROQ_API_KEY=<groq-api-key>
+# GROQ_BILLING_ACCEPTED=false
+# LLM_GROQ_MODEL=openai/gpt-oss-120b
+
+# OpenRouter (Optional last-resort free router; subject to strict rate limits)
+# OPENROUTER_API_KEY=<openrouter-api-key>
+# LLM_OPENROUTER_MODEL=openrouter/free
 
 # Google Sign-In (use the same Web OAuth client ID in both variables)
 GOOGLE_CLIENT_ID=<google-oauth-web-client-id>
@@ -536,6 +591,23 @@ in the OAuth Web client settings (for example `http://localhost:8000` when
 served by FastAPI, or `http://localhost:5173` with Vite).
 
 Never commit `.env` or expose server-side secrets in frontend code.
+
+### Multi-Provider LLM Routing & Failover
+
+Pagetrail routes all chat and agent tool-calling turns through one centralized LangGraph agent backed by `RoutedChatModel` (`backend/app/services/llm_router.py`):
+
+- **Two-level fallback:**
+  1. **Level 1 (Gemini):** Always attempts the user's selected Gemini model first, then falls back through verified tool-capable Gemini models (`LLM_GEMINI_FALLBACK_MODELS`). User model preferences and frontend options are never overwritten.
+  2. **Level 2 (External Providers):** Only when configured Gemini models fail with retryable errors (e.g. `429` rate limit, `503`, timeout) does the router try configured external providers in `LLM_PROVIDER_PRIORITY` order (`cloudflare`, `groq`, `openrouter`). Unconfigured providers are skipped silently.
+- **Embeddings untouched:** Document ingestion and RAG retrieval always use `gemini-embedding-001` (`3072` dimensions).
+- **Mandatory tool compatibility:** Only models supporting function/tool calling and streaming are eligible for agent fallback (`llm_registry.py`).
+- **Provider limits, billing, & data handling:**
+  - **Cloudflare Workers AI (`@cf/zai-org/glm-4.7-flash`):** Free tier provides **10,000 neurons/day** across your Cloudflare account; exceeding it requires a paid Workers plan (pay-as-you-go).
+  - **Groq (`openai/gpt-oss-120b`):** Requires explicit `GROQ_BILLING_ACCEPTED=true` in addition to `GROQ_API_KEY`; developer/free tiers enforce RPM/TPM/TPD caps and paid tiers incur per-token charges.
+  - **OpenRouter (`openrouter/free`):** Subject to strict rate limits and fluctuating free-model availability; intended only as a last-resort fallback.
+  - **Data handling:** When an external fallback provider is enabled and triggered, prompts and conversation context leave Google Gemini and are sent to that configured third-party provider under its retention/privacy terms.
+- **Circuit breaker & SSE safety:** In-process per-model and per-provider circuit breakers (`LLM_CIRCUIT_BREAKER_THRESHOLD`, `LLM_CIRCUIT_BREAKER_RECOVERY_SECONDS`) temporarily skip unhealthy targets (per worker process). During SSE streaming, fallback is allowed **only before the first visible token or tool-call chunk** is emitted; mid-stream failures emit `event: error` rather than concatenating responses or replaying tool calls.
+- **Disable failover:** Set `LLM_FAILOVER_ENABLED=false` to restrict execution strictly to the user's selected Gemini model.
 
 ---
 

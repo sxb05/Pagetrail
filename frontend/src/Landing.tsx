@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import "./Landing.css";
 import GridScan from "./GridScan";
+import FlexCarousel from "./components/FlexCarousel";
+import { pagetrailShowcaseItems } from "./data/pagetrailShowcaseItems";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
 import { ThemeSelector } from "./ThemeContext";
 
@@ -230,6 +232,24 @@ export default function Landing({ onEnterApp, onLogin, onSignup }: Props) {
               Explore how it works
             </button>
           </div>
+        </div>
+      </section>
+
+      <section className="landing-section showcase-section" aria-label="Workspace visual showcase">
+        <div style={{ width: "100%", height: "min(560px, 62vw)", minHeight: "300px", position: "relative" }}>
+          <FlexCarousel
+            items={pagetrailShowcaseItems}
+            preset="ribbon"
+            intro="fade"
+            fit="natural"
+            cardHeight={0.68}
+            gap={18}
+            radius={18}
+            bend={0.16}
+            dispersion={0.08}
+            autoplay={false}
+            captions
+          />
         </div>
       </section>
 

@@ -16,7 +16,7 @@ uploads/
 memory.db
 .chroma/
 chroma/
-data
+/data/
 chroma_db
 g_Oauth.json
 

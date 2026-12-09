@@ -1,0 +1,158 @@
+"""Deterministic retrieval planning for clear engineering requests.
+
+The planner only selects existing read-only tools. It does not call GitHub
+itself and it does not run unless the conversation is a Project + Repository
+context. Authorization still happens inside those tools.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+_MAX_STEPS = 4
+_PATH_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)+[\w.-]+\.[\w]{1,8})(?![\w./-])")
+_PR_RE = re.compile(r"\b(?:pull\s*requests?|prs?)\s*#\s*(\d+)\b|\bpr\s*#\s*(\d+)\b", re.IGNORECASE)
+_ISSUE_RE = re.compile(r"\bissues?\s*#\s*(\d+)\b", re.IGNORECASE)
+_RUN_RE = re.compile(r"\b(?:workflow\s*)?runs?\s*#\s*(\d+)\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class RetrievalStep:
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def signature(self) -> str:
+        return tool_call_signature(self.name, self.arguments)
+
+
+def tool_call_signature(name: str, arguments: dict[str, Any] | None) -> str:
+    cleaned = {
+        key: value
+        for key, value in (arguments or {}).items()
+        if key not in {"runtime", "limit"} and value is not None
+    }
+    return f"{name}:{json.dumps(cleaned, sort_keys=True, default=str)}"
+
+
+def plan_engineering_retrieval(message: str, *, context_type: str) -> list[RetrievalStep]:
+    """Return the retrieval steps a clear repository request requires.
+
+    Personal and project-only conversations never receive GitHub steps.
+    Ambiguous questions return an empty plan so the model can decide.
+    """
+    if context_type != "repository":
+        return []
+    text = (message or "").strip()
+    if not text:
+        return []
+
+    lowered = text.lower()
+    steps: list[RetrievalStep] = []
+
+    def add(name: str, **arguments: Any) -> None:
+        if len(steps) >= _MAX_STEPS:
+            return
+        step = RetrievalStep(name, arguments)
+        if any(existing.signature == step.signature for existing in steps):
+            return
+        steps.append(step)
+
+    if re.search(r"\breadme\b", lowered):
+        add("github_read_file", path="README.md")
+
+    for match in _PATH_RE.finditer(text):
+        add("github_read_file", path=match.group(1))
+
+    mentions_backend_file = re.search(r"\bbackend(?:\s+source)?\s+file\b", lowered) is not None
+    has_backend_path = any(
+        step.name == "github_read_file" and str(step.arguments.get("path", "")).startswith("backend")
+        for step in steps
+    )
+    if mentions_backend_file and not has_backend_path:
+        add("github_read_file", path="backend/")
+
+    if re.search(r"\b(repository metadata|repo metadata|default branch|repository info)\b", lowered):
+        add("github_repository_metadata")
+
+    pr_numbers = [int(value) for group in _PR_RE.findall(lowered) for value in group if value]
+    wants_pr_list = re.search(
+        r"\b(recent pull requests|show pull requests|list pull requests|open pull requests|pull requests)\b",
+        lowered,
+    ) is not None
+    if wants_pr_list and not pr_numbers:
+        add("github_pull_requests", limit=5)
+    for number in dict.fromkeys(pr_numbers):
+        add("github_pull_requests", pull_number=number, limit=5)
+
+    if re.search(r"\b(recent commits|commit history|latest commits|find commits)\b", lowered):
+        add("github_recent_commits", limit=10)
+
+    wants_actions = re.search(
+        r"\b(github actions|workflow runs?|failed workflow|actions logs?|ci failure|failed build|investigate failed)\b",
+        lowered,
+    ) is not None
+    if wants_actions:
+        run_ids = [int(value) for value in _RUN_RE.findall(lowered)]
+        if run_ids:
+            add("github_workflow_runs", run_id=run_ids[0])
+        else:
+            add("github_workflow_runs")
+
+    issue_numbers = [int(value) for value in _ISSUE_RE.findall(lowered)]
+    wants_issue_list = re.search(r"\b(open issues|list issues|github issues)\b", lowered) is not None
+    if wants_issue_list and not issue_numbers:
+        add("github_open_issues")
+    for number in dict.fromkeys(issue_numbers):
+        add("github_open_issues", issue_number=number)
+
+    return steps
+
+
+def _tool_by_name(name: str):
+    from app.services.tools import tools as tool_list
+
+    for item in tool_list:
+        if item.name == name:
+            return item
+    raise KeyError(name)
+
+
+def execute_planned_retrieval(
+    plan: list[RetrievalStep],
+    config: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run each planned tool once. A failed step does not discard earlier results."""
+    evidence: list[dict[str, Any]] = []
+    signatures: list[str] = []
+    runtime = SimpleNamespace(config=config or {})
+
+    for step in plan:
+        signatures.append(step.signature)
+        try:
+            tool = _tool_by_name(step.name)
+            result = tool.func(runtime=runtime, **step.arguments)
+            status = "error" if isinstance(result, dict) and result.get("error") else "ok"
+            safe_error = result.get("error") if isinstance(result, dict) else None
+        except Exception:
+            logger.warning("Deterministic retrieval failed for tool %s", step.name, exc_info=True)
+            result = {"error": "Retrieval failed.", "sources": []}
+            status = "error"
+            safe_error = "Retrieval failed."
+        evidence.append(
+            {
+                "tool": step.name,
+                "arguments": step.arguments,
+                "status": status,
+                "error": safe_error,
+                "result": result,
+            }
+        )
+    return evidence, signatures

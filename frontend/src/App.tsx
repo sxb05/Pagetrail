@@ -7,7 +7,7 @@ import Landing from "./Landing";
 import Projects from "./Projects";
 import Overview from "./Overview";
 import GitHubSetup from "./GitHubSetup";
-import Aurora from "./components/Aurora";
+import Aurora from "./Aurora";
 import BranchedMenu from "./components/BranchedMenu";
 import GlideSelect from "./components/GlideSelect";
 import LatticeLoader from "./components/LatticeLoader";
@@ -55,6 +55,10 @@ type MessageMetadata = {
   read_only?: boolean;
   run_id?: number;
   streaming?: boolean;
+  requested_model?: string;
+  model_used?: string;
+  provider_used?: string;
+  fallback_used?: boolean;
   sources?: MessageSource[];
 };
 type ChatMessage = {
@@ -261,7 +265,12 @@ function AuthPage({
     <main className="login-page">
       <Aurora
         className="auth-aurora"
-        colorStops={["#392cff", "#0878e8", "#00d6a0", "#48ed70", "#392cff"]}
+        colorStops={["#f07836", "#d95b1e", "#f5a572"]}
+        amplitude={1}
+        blend={0.5}
+        height={0.45}
+        speed={1}
+        glow={0.6}
       />
       <section className="auth-shell" aria-labelledby="login-title">
         <aside className="auth-story">
@@ -403,6 +412,7 @@ function App() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const logoutInProgressRef = useRef(false);
   const submitInFlightRef = useRef(false);
   const uploadInFlightRef = useRef(false);
@@ -765,6 +775,13 @@ function App() {
       navigate(`/login?redirect=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
     }
   }, [route, isLoggedIn, navigate]);
+
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
 
   const lastScrolledThreadRef = useRef<string | null>(null);
 
@@ -1827,9 +1844,18 @@ function App() {
               >
                 <Paperclip size={19} />
               </button>
-              <input
+              <textarea
+                ref={composerTextareaRef}
+                className="composer-textarea"
+                rows={1}
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void submitMessage();
+                  }
+                }}
                 placeholder="Ask your documents or search the web..."
                 aria-label="Ask your documents or search the web"
               />
@@ -1895,10 +1921,18 @@ function Message({ message }: { message: ChatMessage }) {
         ) : (
           <AssistantText content={message.content} />
         )}
-        {!isUser && (workflowLabel || sources.length > 0) && (
+        {!isUser && (workflowLabel || sources.length > 0 || message.metadata?.fallback_used) && (
           <div className="assistant-evidence">
             {workflowLabel && (
               <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
+            )}
+            {message.metadata?.fallback_used && message.metadata?.model_used && (
+              <span
+                className="assistant-workflow-label"
+                title={`Requested ${message.metadata.requested_model || "primary model"}; served by ${message.metadata.provider_used || "fallback"}:${message.metadata.model_used}`}
+              >
+                Fallback · {message.metadata.model_used}
+              </span>
             )}
             {sources.map((source) => {
               const displayLabel = source.commit_sha

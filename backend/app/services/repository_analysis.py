@@ -71,14 +71,12 @@ class _ModelAnalysisError(RuntimeError):
 
 async def _invoke_gemini(messages: list[Any], *, timeout_seconds: float) -> Any:
     try:
-        from langchain_google_genai import ChatGoogleGenerativeAI
+        from app.services.llm_router import get_routed_chat_model
 
-        model = ChatGoogleGenerativeAI(
-            model=DEFAULT_MODEL,
-            google_api_key=settings.GEMINI_API_KEY,
+        model = get_routed_chat_model(
+            DEFAULT_MODEL,
             temperature=0,
-            timeout=min(_MODEL_TIMEOUT_SECONDS, timeout_seconds),
-            max_retries=0,
+            timeout_seconds=min(_MODEL_TIMEOUT_SECONDS, timeout_seconds),
         )
         async with asyncio.timeout(timeout_seconds):
             return await model.ainvoke(messages)

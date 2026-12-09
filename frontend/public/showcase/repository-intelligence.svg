@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img" aria-labelledby="title desc">
+<title id="title">Repository Intelligence</title><desc id="desc">Illustrative Pagetrail product interface concept for Repository Intelligence.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#202127"/><stop offset="1" stop-color="#17181d"/></linearGradient>
+ <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f18a45"/><stop offset="1" stop-color="#c96b35"/></linearGradient>
+ <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f18a45" stop-opacity=".28"/><stop offset="1" stop-color="#f18a45" stop-opacity="0"/></linearGradient>
+ <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur stdDeviation="20"/></filter>
+</defs>
+<rect width="1200" height="800" rx="34" fill="url(#bg)"/>
+<circle cx="1000" cy="85" r="280" fill="url(#glow)" filter="url(#shadow)"/>
+<rect x="38" y="34" width="1124" height="732" rx="24" fill="#191a20" stroke="#393b44" stroke-width="2"/>
+<rect x="38" y="34" width="1124" height="68" rx="24" fill="#202229"/>
+<path d="M38 102H1162" stroke="#353741" stroke-width="2"/>
+<circle cx="76" cy="68" r="8" fill="#e47b76"/><circle cx="104" cy="68" r="8" fill="#dfb46d"/><circle cx="132" cy="68" r="8" fill="#63c99a"/>
+<rect x="180" y="52" width="24" height="24" rx="7" fill="url(#accent)"/><path d="M187 64l5 5 7-10" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="216" y="72" font-family="Inter,Arial,sans-serif" font-size="23" font-weight="700" fill="#f3f1ed">pagetrail</text>
+<rect x="970" y="52" width="148" height="30" rx="15" fill="#2b2d35" stroke="#41434d"/><circle cx="990" cy="67" r="5" fill="#63c99a"/><text x="1005" y="73" font-family="Inter,Arial,sans-serif" font-size="13" fill="#c8cad0">Workspace</text>
+<rect x="58" y="122" width="190" height="570" rx="16" fill="#1d1f26" stroke="#343741"/>
+<text x="82" y="164" font-family="Inter,Arial" font-size="12" font-weight="700" letter-spacing="1.4" fill="#969aa5">WORKSPACE</text>
+<rect x="72" y="184" width="162" height="42" rx="10" fill="#30271f"/><rect x="84" y="196" width="18" height="18" rx="5" fill="#f18a45"/><text x="112" y="210" font-family="Inter,Arial" font-size="14" fill="#f3f1ed">Overview</text>
+<text x="112" y="267" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Projects</text><circle cx="92" cy="262" r="8" fill="#6b7280"/>
+<text x="112" y="315" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Repositories</text><path d="M84 306h16v15H84z M88 302h8" stroke="#858a96" fill="none" stroke-width="2"/>
+<text x="112" y="363" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Documents</text><path d="M85 348h12l5 5v16H85z M97 348v6h5" stroke="#858a96" fill="none" stroke-width="2"/>
+<text x="82" y="430" font-family="Inter,Arial" font-size="12" font-weight="700" letter-spacing="1.4" fill="#969aa5">ENGINEERING</text>
+<text x="112" y="475" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Pull requests</text><path d="M84 466h16M92 458v16" stroke="#858a96" stroke-width="2"/>
+<text x="112" y="523" font-family="Inter,Arial" font-size="14" fill="#a7aab3">CI / CD</text><circle cx="92" cy="518" r="8" stroke="#858a96" fill="none" stroke-width="2"/>
+<text x="112" y="571" font-family="Inter,Arial" font-size="14" fill="#a7aab3">Issues</text><path d="M92 558v10m0 6v1" stroke="#858a96" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="91" cy="638" r="16" fill="#35313a"/><text x="91" y="643" font-family="Inter,Arial" font-size="12" text-anchor="middle" fill="#f3f1ed">SB</text><text x="116" y="635" font-family="Inter,Arial" font-size="13" fill="#f3f1ed">My workspace</text><text x="116" y="653" font-family="Inter,Arial" font-size="11" fill="#969aa5">Personal account</text>
+<text x="286" y="158" font-family="Inter,Arial" font-size="14" fill="#969aa5">PROJECT / REPOSITORY</text><text x="286" y="202" font-family="Inter,Arial" font-size="31" font-weight="700" fill="#f3f1ed">Repository intelligence</text>
+<text x="286" y="232" font-family="Inter,Arial" font-size="15" fill="#969aa5">Understand code structure, commits and engineering signals.</text>
+<rect x="286" y="265" width="535" height="390" rx="16" fill="#202229" stroke="#343741"/><text x="312" y="302" font-family="Inter,Arial" font-size="17" font-weight="600" fill="#f3f1ed">sxb05 / Pagetrail</text><rect x="686" y="282" width="106" height="28" rx="14" fill="#1f342d"/><circle cx="702" cy="296" r="5" fill="#63c99a"/><text x="715" y="301" font-family="Inter,Arial" font-size="12" fill="#63c99a">Connected</text>
+<path d="M312 326H795" stroke="#343741"/><text x="315" y="360" font-family="monospace" font-size="13" fill="#969aa5">repository/</text>
+<g font-family="monospace" font-size="14" fill="#d9dbe0"><text x="338" y="394">▾ backend/</text><text x="365" y="427" fill="#86a8e8">api/routes/chat.py</text><text x="365" y="458">services/agent.py</text><text x="365" y="489">services/rag.py</text><text x="338" y="530">▾ frontend/</text><text x="365" y="563">src/App.tsx</text><text x="338" y="604">README.md</text></g>
+<rect x="840" y="265" width="290" height="184" rx="16" fill="#202229" stroke="#343741"/><text x="864" y="302" font-family="Inter,Arial" font-size="16" font-weight="600" fill="#f3f1ed">Latest activity</text><text x="864" y="346" font-family="Inter,Arial" font-size="13" fill="#969aa5">Default branch</text><text x="1098" y="346" text-anchor="end" font-family="monospace" font-size="14" fill="#f3f1ed">main</text><text x="864" y="382" font-family="Inter,Arial" font-size="13" fill="#969aa5">Recent commits</text><text x="1098" y="382" text-anchor="end" font-family="Inter,Arial" font-size="18" font-weight="700" fill="#f3f1ed">24</text><text x="864" y="418" font-family="Inter,Arial" font-size="13" fill="#969aa5">Repository scan</text><text x="1098" y="418" text-anchor="end" font-family="Inter,Arial" font-size="13" fill="#63c99a">Evidence ready</text>
+<rect x="840" y="468" width="290" height="187" rx="16" fill="#202229" stroke="#343741"/><text x="864" y="505" font-family="Inter,Arial" font-size="16" font-weight="600" fill="#f3f1ed">Inspection summary</text><circle cx="875" cy="546" r="5" fill="#63c99a"/><text x="892" y="551" font-family="Inter,Arial" font-size="13" fill="#d4d5da">Files indexed</text><circle cx="875" cy="581" r="5" fill="#f18a45"/><text x="892" y="586" font-family="Inter,Arial" font-size="13" fill="#d4d5da">Findings require review</text><circle cx="875" cy="616" r="5" fill="#86a8e8"/><text x="892" y="621" font-family="Inter,Arial" font-size="13" fill="#d4d5da">Source-linked results</text>
+<text x="72" y="735" font-family="Inter,Arial,sans-serif" font-size="13" letter-spacing="2" fill="#737783">PAGETRAIL  /  REPOSITORY INTELLIGENCE</text>
+<text x="1124" y="735" font-family="Inter,Arial,sans-serif" font-size="13" text-anchor="end" fill="#747783">PRODUCT CONCEPT</text>
+</svg>

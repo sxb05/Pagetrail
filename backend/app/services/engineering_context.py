@@ -268,6 +268,12 @@ def resolve_conversation_context(
         }
         for document in documents
     ]
+    if not context["project_documents"]:
+        context["project_documents_status"] = "empty"
+    elif any(doc["processing_status"] == "completed" for doc in context["project_documents"]):
+        context["project_documents_status"] = "indexed"
+    else:
+        context["project_documents_status"] = "pending_or_failed"
 
     untrusted_context = json.dumps(
         {
@@ -315,28 +321,31 @@ def resolve_conversation_context(
 
         # Attach bounded repository intelligence scan evidence when available.
         latest_scan = None
-        candidate_runs = (
-            db.query(AgentRun)
-            .filter(
-                AgentRun.project_id == project.id,
-                AgentRun.status == AgentRunStatus.COMPLETED,
-            )
-            .order_by(AgentRun.id.desc())
-            .limit(20)
-            .all()
-        )
-        for run in candidate_runs:
-            plan = run.execution_plan if isinstance(run.execution_plan, dict) else {}
-            result_data = run.result if isinstance(run.result, dict) else {}
-            if (
-                plan.get("type") == "repository_intelligence_scan"
-                and (
-                    plan.get("repository_id") == authorized.repository.id
-                    or result_data.get("repository_id") == authorized.repository.id
+        try:
+            candidate_runs = (
+                db.query(AgentRun)
+                .filter(
+                    AgentRun.project_id == project.id,
+                    AgentRun.status == AgentRunStatus.COMPLETED,
                 )
-            ):
-                latest_scan = run
-                break
+                .order_by(AgentRun.id.desc())
+                .limit(20)
+                .all()
+            )
+            for run in candidate_runs:
+                plan = run.execution_plan if isinstance(run.execution_plan, dict) else {}
+                result_data = run.result if isinstance(run.result, dict) else {}
+                if (
+                    plan.get("type") == "repository_intelligence_scan"
+                    and (
+                        plan.get("repository_id") == authorized.repository.id
+                        or result_data.get("repository_id") == authorized.repository.id
+                    )
+                ):
+                    latest_scan = run
+                    break
+        except Exception:
+            logger.warning("Failed to load repository scan context for repo %s", authorized.repository.id, exc_info=True)
 
         if latest_scan is not None and isinstance(latest_scan.result, dict):
             scan_res = latest_scan.result
@@ -364,14 +373,18 @@ def resolve_conversation_context(
                 context["available_sources"].append("repository_scan")
 
         # Attach bounded synced GitHub activity (issues, PRs, commits) when available.
-        sync_state = (
-            db.query(GitHubRepositorySyncState)
-            .filter_by(
-                integration_connection_id=authorized.repository.integration_connection_id,
-                github_repository_id=authorized.repository.github_repository_id,
+        try:
+            sync_state = (
+                db.query(GitHubRepositorySyncState)
+                .filter_by(
+                    integration_connection_id=authorized.repository.integration_connection_id,
+                    github_repository_id=authorized.repository.github_repository_id,
+                )
+                .first()
             )
-            .first()
-        )
+        except Exception:
+            logger.warning("Failed to load GitHub sync state for repo %s", authorized.repository.id, exc_info=True)
+            sync_state = None
         if sync_state is not None:
             recent_issues = [
                 {
@@ -413,6 +426,7 @@ def resolve_conversation_context(
                 .all()
             ]
             sync_payload = {
+                "freshness": "cached_sync",
                 "sync_status": sync_state.sync_status,
                 "last_successful_sync_at": (
                     sync_state.last_successful_sync_at.isoformat()
@@ -432,5 +446,7 @@ def resolve_conversation_context(
             if not contains_jailbreak(json.dumps(sync_payload, ensure_ascii=False)):
                 context["repository_activity"] = sync_payload
                 context["available_sources"].append("repository_activity")
+        else:
+            context["repository_activity_status"] = "not_synced_use_live_github_tools"
 
     return context
