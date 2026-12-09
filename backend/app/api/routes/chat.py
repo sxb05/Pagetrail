@@ -38,6 +38,7 @@ from app.services.engineering_context import (
     resolve_conversation_context,
 )
 from app.services.engineering_specialists import classify_workflow
+from app.services.llm_router import get_last_routing_decision, reset_routing_decision
 from app.services.github_sync import GitHubSyncError
 from app.services.project_operations import get_project
 from app.services.rag import (
@@ -635,6 +636,7 @@ def chat(
             )
             from app.services.agent import get_agent
 
+            reset_routing_decision()
             agent = get_agent(request.model)
             checkpoint_thread_id = build_checkpoint_thread_id(current_user.id, request.thread_id)
 
@@ -698,6 +700,12 @@ def chat(
         "context_type": resolved_context.get("type"),
         "sources": sources,
     }
+    routing_decision = get_last_routing_decision()
+    if routing_decision is not None:
+        metadata["requested_model"] = routing_decision.requested_model
+        metadata["model_used"] = routing_decision.actual_model
+        metadata["provider_used"] = routing_decision.actual_provider
+        metadata["fallback_used"] = routing_decision.fallback_used
     if run_id is not None:
         metadata["run_id"] = run_id
 
@@ -888,6 +896,7 @@ def chat_stream(
 
                 from app.services.agent import get_agent
 
+                reset_routing_decision()
                 agent = get_agent(request.model)
                 checkpoint_thread_id = build_checkpoint_thread_id(current_user.id, request.thread_id)
                 graph_input = {
@@ -984,6 +993,12 @@ def chat_stream(
                 "context_type": context_type,
                 "sources": sources,
             }
+            routing_decision = get_last_routing_decision()
+            if routing_decision is not None:
+                metadata["requested_model"] = routing_decision.requested_model
+                metadata["model_used"] = routing_decision.actual_model
+                metadata["provider_used"] = routing_decision.actual_provider
+                metadata["fallback_used"] = routing_decision.fallback_used
             if run_id is not None:
                 metadata["run_id"] = run_id
 

@@ -55,6 +55,10 @@ type MessageMetadata = {
   read_only?: boolean;
   run_id?: number;
   streaming?: boolean;
+  requested_model?: string;
+  model_used?: string;
+  provider_used?: string;
+  fallback_used?: boolean;
   sources?: MessageSource[];
 };
 type ChatMessage = {
@@ -1895,10 +1899,18 @@ function Message({ message }: { message: ChatMessage }) {
         ) : (
           <AssistantText content={message.content} />
         )}
-        {!isUser && (workflowLabel || sources.length > 0) && (
+        {!isUser && (workflowLabel || sources.length > 0 || message.metadata?.fallback_used) && (
           <div className="assistant-evidence">
             {workflowLabel && (
               <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
+            )}
+            {message.metadata?.fallback_used && message.metadata?.model_used && (
+              <span
+                className="assistant-workflow-label"
+                title={`Requested ${message.metadata.requested_model || "primary model"}; served by ${message.metadata.provider_used || "fallback"}:${message.metadata.model_used}`}
+              >
+                Fallback · {message.metadata.model_used}
+              </span>
             )}
             {sources.map((source) => {
               const displayLabel = source.commit_sha

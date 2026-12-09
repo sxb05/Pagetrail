@@ -49,5 +49,28 @@ class Settings(BaseSettings):
     GITHUB_SYNC_TIMEOUT_SECONDS: float = 15.0
     GITHUB_SYNC_MAX_RETRIES: int = 3
 
+    # Optional external LLM providers (none required for startup)
+    CLOUDFLARE_API_TOKEN: str | None = None
+    CLOUDFLARE_ACCOUNT_ID: str | None = None
+    CLOUDFLARE_AI_BASE_URL: str = "https://api.cloudflare.com/client/v4"
+    GROQ_API_KEY: str | None = None
+    GROQ_BILLING_ACCEPTED: bool = False
+    OPENROUTER_API_KEY: str | None = None
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+
+    # Multi-provider LLM routing and failover policy
+    LLM_FAILOVER_ENABLED: bool = True
+    LLM_PROVIDER_PRIORITY: str = "gemini,cloudflare,groq,openrouter"
+    LLM_GEMINI_FALLBACK_MODELS: str = "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.1-flash-lite"
+    LLM_CLOUDFLARE_MODEL: str = "@cf/zai-org/glm-4.7-flash"
+    LLM_GROQ_MODEL: str = "openai/gpt-oss-120b"
+    LLM_OPENROUTER_MODEL: str = "openrouter/free"
+    LLM_FALLBACK_MAX_ATTEMPTS: int = 5
+    LLM_REQUEST_TIMEOUT_SECONDS: float = 30.0
+    LLM_CIRCUIT_BREAKER_THRESHOLD: int = 3
+    LLM_CIRCUIT_BREAKER_RECOVERY_SECONDS: float = 60.0
+    LLM_MODEL_DISCOVERY_ENABLED: bool = False
+    LLM_MODEL_DISCOVERY_TTL_SECONDS: float = 300.0
+
 
 settings = Settings()
