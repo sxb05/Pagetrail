@@ -555,3 +555,62 @@ def test_langgraph_build_agent_injects_runnable_config_and_deduplicates_tools(mo
     assert json.loads(new_msg.content)["ok"] is True
     assert orig_tool_node_invoke is not None
 
+
+def test_code_investigation_plans_and_retrieves_db_session_files(monkeypatch) -> None:
+    from app.services import engineering_intent
+    from app.services.engineering_intent import (
+        execute_planned_retrieval,
+        plan_engineering_retrieval,
+    )
+
+    plan = plan_engineering_retrieval(
+        "Investigate database session management in sxb05/Pagetrail",
+        context_type="repository",
+    )
+    planned_paths = [
+        step.arguments.get("path")
+        for step in plan
+        if step.name == "github_read_file"
+    ]
+    expected_db_paths = [
+        "backend/app/db/session.py",
+        "backend/app/db/identity.py",
+        "backend/app/api/routes/auth.py",
+        "backend/app/api/routes/chat.py",
+        "backend/app/services/agent.py",
+    ]
+    for path in expected_db_paths:
+        assert path in planned_paths
+
+    called_paths: list[str] = []
+
+    class FakeReadFileTool:
+        name = "github_read_file"
+
+        def func(self, runtime: Any = None, path: str = "", **_: Any) -> str:
+            called_paths.append(path)
+            return json.dumps({"status": "ok", "path": path, "content": f"# source for {path}"})
+
+    monkeypatch.setattr(engineering_intent, "_tool_by_name", lambda _name: FakeReadFileTool())
+
+    evidence, executed = execute_planned_retrieval(
+        plan,
+        {"configurable": {"user_id": 1, "project_id": 42, "repository_id": 99}},
+    )
+    assert called_paths == expected_db_paths
+    assert len(evidence) == len(expected_db_paths)
+    assert len(executed) == len(expected_db_paths)
+
+    rag_plan = plan_engineering_retrieval(
+        "Investigate how RAG retrieval works",
+        context_type="repository",
+    )
+    rag_paths = [
+        step.arguments.get("path")
+        for step in rag_plan
+        if step.name == "github_read_file"
+    ]
+    assert "backend/app/services/rag.py" in rag_paths
+    assert "backend/app/services/agent.py" in rag_paths
+    assert "backend/app/api/routes/chat.py" in rag_paths
+
