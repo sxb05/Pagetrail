@@ -16,7 +16,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_MAX_STEPS = 4
+_MAX_STEPS = 8
 _PATH_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)+[\w.-]+\.[\w]{1,8})(?![\w./-])")
 _PR_RE = re.compile(r"\b(?:pull\s*requests?|prs?)\s*#\s*(\d+)\b|\bpr\s*#\s*(\d+)\b", re.IGNORECASE)
 _ISSUE_RE = re.compile(r"\bissues?\s*#\s*(\d+)\b", re.IGNORECASE)
@@ -79,6 +79,51 @@ def plan_engineering_retrieval(message: str, *, context_type: str) -> list[Retri
     if mentions_backend_file and not has_backend_path:
         add("github_read_file", path="backend/")
 
+    is_code_investigation = (
+        re.search(
+            r"\b(investigate|trace|inspect|audit|explain|analyze|analyse|how\s+does|how\s+is|walk\s+through|architecture|implementation|source\s+code|codebase)\b",
+            lowered,
+        )
+        is not None
+    )
+
+    if re.search(
+        r"\b(db\s*session|database\s+session|session\s+management|sqlalchemy\s+session|rls|row[- ]level\s+security|db\.py|identity\s+propagation|session\.py)\b",
+        lowered,
+    ):
+        for path in (
+            "backend/app/db/session.py",
+            "backend/app/db/identity.py",
+            "backend/app/api/routes/auth.py",
+            "backend/app/api/routes/chat.py",
+            "backend/app/services/agent.py",
+        ):
+            add("github_read_file", path=path)
+
+    if is_code_investigation and re.search(r"\b(rag|retriev\w*|embedding\w*|pgvector|chunk\w*)\b", lowered):
+        for path in (
+            "backend/app/services/rag.py",
+            "backend/app/services/agent.py",
+            "backend/app/api/routes/chat.py",
+        ):
+            add("github_read_file", path=path)
+
+    if is_code_investigation and re.search(r"\b(auth\w*|login|jwt|token|permission\w*|membership)\b", lowered):
+        for path in (
+            "backend/app/api/routes/auth.py",
+            "backend/app/db/identity.py",
+            "backend/app/db/session.py",
+        ):
+            add("github_read_file", path=path)
+
+    if is_code_investigation and re.search(r"\b(github\s+app|github\s+integration|github\s+sync|installation)\b", lowered):
+        for path in (
+            "backend/app/services/github_integration.py",
+            "backend/app/services/github_sync.py",
+            "backend/app/api/routes/integrations.py",
+        ):
+            add("github_read_file", path=path)
+
     if re.search(r"\b(repository metadata|repo metadata|default branch|repository info)\b", lowered):
         add("github_repository_metadata")
 
@@ -112,6 +157,9 @@ def plan_engineering_retrieval(message: str, *, context_type: str) -> list[Retri
         add("github_open_issues")
     for number in dict.fromkeys(issue_numbers):
         add("github_open_issues", issue_number=number)
+
+    if is_code_investigation and not steps:
+        add("github_read_file", path="backend/app/")
 
     return steps
 
