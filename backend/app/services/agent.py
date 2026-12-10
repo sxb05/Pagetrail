@@ -2,6 +2,7 @@ import json
 from typing import Any
 
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -247,7 +248,7 @@ def build_agent(model_name: str):
     def route_condition(state: AssistantState) -> str:
         return "specialist" if state.get("workflow") != "general" else "chatbot"
 
-    def retrieve_node(state: AssistantState, config: dict[str, Any]):
+    def retrieve_node(state: AssistantState, config: RunnableConfig):
         configurable = (config or {}).get("configurable") or {}
         context_type = configurable.get("context_type") or "personal"
         plan = plan_engineering_retrieval(
@@ -278,7 +279,7 @@ def build_agent(model_name: str):
                 "messages": [response]
             }
 
-    def guarded_tool_node(state: AssistantState, config: dict[str, Any]):
+    def guarded_tool_node(state: AssistantState, config: RunnableConfig):
         """Execute new tool calls once. Skip calls already run for this turn."""
         messages = state.get("messages") or []
         if not messages:
