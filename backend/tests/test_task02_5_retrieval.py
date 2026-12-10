@@ -405,3 +405,153 @@ def test_deterministic_routing_runs_only_matching_github_tools_once(monkeypatch)
         {},
     ) in signatures
 
+
+def test_langgraph_build_agent_injects_runnable_config_and_deduplicates_tools(monkeypatch):
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.prebuilt import ToolNode
+
+    from app.services import agent as agent_service
+
+    observed_retrieve_configs: list[dict] = []
+    observed_tool_configs: list[dict] = []
+
+    def fake_execute(plan, config):
+        observed_retrieve_configs.append(dict(config))
+        sig = agent_service.tool_call_signature("github_read_file", {"path": "README.md"})
+        return ([{"tool": "github_read_file", "status": "ok", "result": {"content": "README"}}], [sig])
+
+    monkeypatch.setattr(agent_service, "execute_planned_retrieval", fake_execute)
+    monkeypatch.setattr(agent_service, "get_checkpointer", lambda: MemorySaver())
+
+    orig_tool_node_invoke = ToolNode.invoke
+
+    def spy_tool_node_invoke(self, input_state, config=None, **kwargs):
+        observed_tool_configs.append(dict(config or {}))
+        return {
+            "messages": [
+                ToolMessage(
+                    content=json.dumps({"ok": True}),
+                    tool_call_id=call["id"],
+                    name=call["name"],
+                )
+                for call in input_state["messages"][-1].tool_calls
+            ]
+        }
+
+    monkeypatch.setattr(ToolNode, "invoke", spy_tool_node_invoke)
+
+    turn_counter = {"n": 0}
+
+    class FakeLangGraphModel(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "fake-lg"
+
+        def bind_tools(self, _tools, **kwargs):
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            turn_counter["n"] += 1
+            if turn_counter["n"] == 1:
+                # Project context turn: plain answer
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Project summary"))])
+            if turn_counter["n"] == 2:
+                # Repository context turn: requests one duplicate (already in executed_retrieval) and one new tool call
+                return ChatResult(
+                    generations=[
+                        ChatGeneration(
+                            message=AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {"id": "call_dup", "name": "github_read_file", "args": {"path": "README.md"}, "type": "tool_call"},
+                                    {"id": "call_new", "name": "github_recent_commits", "args": {"limit": 5}, "type": "tool_call"},
+                                ],
+                            )
+                        )
+                    ]
+                )
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="Final repo answer"))])
+
+    monkeypatch.setattr(agent_service, "get_routed_chat_model", lambda *_args, **_kwargs: FakeLangGraphModel())
+
+    compiled = agent_service.build_agent("gemini-3.1-flash-lite")
+
+    # 1. Project context streams cleanly through route -> retrieve -> chatbot without TypeError
+    proj_config = {
+        "configurable": {
+            "thread_id": "user:1:conversation:t-proj",
+            "conversation_thread_id": "t-proj",
+            "user_id": 1,
+            "context_type": "project",
+            "project_id": 42,
+            "repository_id": None,
+        }
+    }
+    proj_values = None
+    for mode, payload in compiled.stream(
+        {
+            "messages": [{"role": "user", "content": "Summarize project"}],
+            "workflow": "general",
+            "question": "Summarize project",
+            "context": {"type": "project"},
+            "project_context": {"type": "project"},
+            "specialist_result": {},
+        },
+        config=proj_config,
+        stream_mode=["messages", "values"],
+    ):
+        if mode == "values":
+            proj_values = payload
+
+    assert proj_values is not None
+    assert proj_values["messages"][-1].content == "Project summary"
+    assert observed_retrieve_configs[0]["configurable"]["context_type"] == "project"
+    assert observed_retrieve_configs[0]["configurable"]["project_id"] == 42
+    assert observed_retrieve_configs[0]["configurable"]["user_id"] == 1
+
+    # 2. Repository context with tool calls reaches guarded_tool_node, passes config to ToolNode.invoke, and deduplicates
+    repo_config = {
+        "configurable": {
+            "thread_id": "user:1:conversation:t-repo",
+            "conversation_thread_id": "t-repo",
+            "user_id": 1,
+            "context_type": "repository",
+            "project_id": 42,
+            "repository_id": 99,
+        }
+    }
+    repo_values = None
+    for mode, payload in compiled.stream(
+        {
+            "messages": [{"role": "user", "content": "Summarize README and commits"}],
+            "workflow": "general",
+            "question": "Summarize README and commits",
+            "context": {"type": "repository"},
+            "project_context": {"type": "repository"},
+            "specialist_result": {},
+        },
+        config=repo_config,
+        stream_mode=["messages", "values"],
+    ):
+        if mode == "values":
+            repo_values = payload
+
+    assert repo_values is not None
+    assert repo_values["messages"][-1].content == "Final repo answer"
+    assert observed_retrieve_configs[1]["configurable"]["context_type"] == "repository"
+    assert observed_retrieve_configs[1]["configurable"]["repository_id"] == 99
+    assert len(observed_tool_configs) == 1
+    assert observed_tool_configs[0]["configurable"]["user_id"] == 1
+    assert observed_tool_configs[0]["configurable"]["project_id"] == 42
+    assert observed_tool_configs[0]["configurable"]["repository_id"] == 99
+
+    tool_msgs = [m for m in repo_values["messages"] if isinstance(m, ToolMessage)]
+    dup_msg = next(m for m in tool_msgs if m.tool_call_id == "call_dup")
+    new_msg = next(m for m in tool_msgs if m.tool_call_id == "call_new")
+    assert "skipped_duplicate" in dup_msg.content
+    assert json.loads(new_msg.content)["ok"] is True
+    assert orig_tool_node_invoke is not None
+
