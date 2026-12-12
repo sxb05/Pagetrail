@@ -103,8 +103,9 @@ def plan_engineering_retrieval(message: str, *, context_type: str) -> list[Retri
     if is_code_investigation and re.search(r"\b(rag|retriev\w*|embedding\w*|pgvector|chunk\w*)\b", lowered):
         for path in (
             "backend/app/services/rag.py",
-            "backend/app/services/agent.py",
+            "backend/app/api/routes/projects.py",
             "backend/app/api/routes/chat.py",
+            "backend/app/services/agent.py",
         ):
             add("github_read_file", path=path)
 
@@ -113,6 +114,7 @@ def plan_engineering_retrieval(message: str, *, context_type: str) -> list[Retri
             "backend/app/api/routes/auth.py",
             "backend/app/db/identity.py",
             "backend/app/db/session.py",
+            "backend/app/services/project_operations.py",
         ):
             add("github_read_file", path=path)
 
@@ -173,6 +175,28 @@ def _tool_by_name(name: str):
     raise KeyError(name)
 
 
+def _extract_error(result: Any) -> str | None:
+    if isinstance(result, dict):
+        err = result.get("error")
+        return str(err) if err else None
+    if isinstance(result, str):
+        try:
+            parsed = json.loads(result)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                return str(parsed["error"])
+        except Exception:
+            pass
+    return None
+
+
+def _parent_directory_for(path: str) -> str:
+    cleaned = path.strip().strip("/")
+    if "/" not in cleaned:
+        return "backend/app/"
+    parent = cleaned.rsplit("/", 1)[0]
+    return f"{parent}/" if parent else ""
+
+
 def execute_planned_retrieval(
     plan: list[RetrievalStep],
     config: dict[str, Any],
@@ -180,20 +204,27 @@ def execute_planned_retrieval(
     """Run each planned tool once. A failed step does not discard earlier results."""
     evidence: list[dict[str, Any]] = []
     signatures: list[str] = []
+    seen_signatures: set[str] = set()
     runtime = SimpleNamespace(config=config or {})
 
-    for step in plan:
-        signatures.append(step.signature)
+    def _run_step(step: RetrievalStep) -> tuple[str, str | None, Any]:
         try:
             tool = _tool_by_name(step.name)
             result = tool.func(runtime=runtime, **step.arguments)
-            status = "error" if isinstance(result, dict) and result.get("error") else "ok"
-            safe_error = result.get("error") if isinstance(result, dict) else None
+            safe_error = _extract_error(result)
+            status = "error" if safe_error else "ok"
+            return status, safe_error, result
         except Exception:
             logger.warning("Deterministic retrieval failed for tool %s", step.name, exc_info=True)
-            result = {"error": "Retrieval failed.", "sources": []}
-            status = "error"
             safe_error = "Retrieval failed."
+            return "error", safe_error, {"error": safe_error, "sources": []}
+
+    for step in plan:
+        if step.signature in seen_signatures:
+            continue
+        seen_signatures.add(step.signature)
+        signatures.append(step.signature)
+        status, safe_error, result = _run_step(step)
         evidence.append(
             {
                 "tool": step.name,
@@ -203,4 +234,78 @@ def execute_planned_retrieval(
                 "result": result,
             }
         )
+        if status == "error" and step.name == "github_read_file":
+            failed_path = str(step.arguments.get("path") or "")
+            if failed_path and not failed_path.endswith("/"):
+                fallback_dir = _parent_directory_for(failed_path)
+                fallback_step = RetrievalStep(
+                    name="github_read_file",
+                    arguments={"path": fallback_dir},
+                )
+                if fallback_step.signature not in seen_signatures:
+                    seen_signatures.add(fallback_step.signature)
+                    signatures.append(fallback_step.signature)
+                    fb_status, fb_error, fb_result = _run_step(fallback_step)
+                    evidence.append(
+                        {
+                            "tool": fallback_step.name,
+                            "arguments": fallback_step.arguments,
+                            "status": fb_status,
+                            "error": fb_error,
+                            "result": fb_result,
+                            "fallback_for": failed_path,
+                        }
+                    )
     return evidence, signatures
+
+
+def serialize_retrieval_evidence(
+    evidence: list[dict[str, Any]],
+    max_chars: int = 120_000,
+) -> tuple[str, bool]:
+    """Serialize retrieval evidence as valid JSON, trimming large text fields rather than dropping files."""
+    if not evidence:
+        return "[]", False
+    serialized = json.dumps(evidence, ensure_ascii=False, default=str)
+    if len(serialized) <= max_chars:
+        return serialized, False
+
+    per_item_budget = max(2_000, (max_chars - 2_000) // max(1, len(evidence)))
+    trimmed_evidence: list[dict[str, Any]] = []
+    for item in evidence:
+        item_copy = dict(item)
+        result = item_copy.get("result")
+        if isinstance(result, dict):
+            result_copy = dict(result)
+            for key in ("content", "patch", "logs", "log_excerpt", "body"):
+                val = result_copy.get(key)
+                if isinstance(val, str) and len(val) > per_item_budget:
+                    result_copy[key] = val[:per_item_budget] + "\n... [truncated]"
+                    result_copy["truncated"] = True
+            item_copy["result"] = result_copy
+        elif isinstance(result, str) and len(result) > per_item_budget:
+            item_copy["result"] = result[:per_item_budget] + "\n... [truncated]"
+            item_copy["truncated"] = True
+        trimmed_evidence.append(item_copy)
+
+    serialized_trimmed = json.dumps(trimmed_evidence, ensure_ascii=False, default=str)
+    if len(serialized_trimmed) <= max_chars:
+        return serialized_trimmed, True
+
+    # Final safety guard that still emits valid JSON summarizing remaining items.
+    compact: list[dict[str, Any]] = []
+    for item in trimmed_evidence:
+        compact_item = {
+            "tool": item.get("tool"),
+            "arguments": item.get("arguments"),
+            "status": item.get("status"),
+            "error": item.get("error"),
+            "truncated": True,
+        }
+        res = item.get("result")
+        if isinstance(res, dict):
+            compact_item["result"] = {
+                k: v for k, v in res.items() if k in {"path", "sha", "commit_sha", "url", "sources", "error", "truncated"}
+            }
+        compact.append(compact_item)
+    return json.dumps(compact, ensure_ascii=False, default=str)[:max_chars], True

@@ -11,6 +11,7 @@ import Aurora from "./Aurora";
 import BranchedMenu from "./components/BranchedMenu";
 import GlideSelect from "./components/GlideSelect";
 import LatticeLoader from "./components/LatticeLoader";
+import AuthLoadingScreen from "./components/AuthLoadingScreen";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryClient, queryTimes } from "./queryClient";
@@ -75,6 +76,11 @@ type UploadedDoc = {
   num_chunks?: number;
   size?: number;
 };
+
+type AuthTransitionState =
+  | { phase: "idle" }
+  | { phase: "authenticating" | "preparing"; message: string; detail: string }
+  | { phase: "error"; message: string; error: string; canRetryProfile: boolean };
 
 type AppRoute = "landing" | "login" | "signup" | "app" | "overview" | "projects" | "github-setup" | "not-found";
 
@@ -403,6 +409,8 @@ function App() {
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRegisterMode, setIsRegisterMode] = useState(false);
+  const [authTransition, setAuthTransition] = useState<AuthTransitionState>({ phase: "idle" });
+  const authInFlightRef = useRef(false);
 
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
@@ -637,8 +645,95 @@ function App() {
     }
   };
 
+  const initializeAuthenticatedSession = useCallback(
+    async (accessToken: string, fallbackUsername?: string) => {
+      setAuthTransition({
+        phase: "preparing",
+        message: "Preparing your workspace...",
+        detail: "Loading your profile and conversations...",
+      });
+
+      let profileUsername = fallbackUsername || "";
+      try {
+        const profileResponse = await fetch("/api/auth/me", {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (profileResponse.status === 401 || profileResponse.status === 403) {
+          localStorage.removeItem("access_token");
+          setAuthTransition({
+            phase: "error",
+            message: "Session expired",
+            error: "Your authentication token is invalid or expired. Please sign in again.",
+            canRetryProfile: false,
+          });
+          return;
+        }
+        if (!profileResponse.ok) {
+          const profileError = await profileResponse.json().catch(() => ({}));
+          setAuthTransition({
+            phase: "error",
+            message: "Unable to load your workspace",
+            error: publicErrorMessage(
+              profileError.detail,
+              "Unable to load your profile right now. Your session is still active—please try again.",
+            ),
+            canRetryProfile: true,
+          });
+          return;
+        }
+        const profile = await profileResponse.json().catch(() => ({}));
+        if (profile && typeof profile.username === "string" && profile.username) {
+          profileUsername = profile.username;
+        }
+      } catch {
+        setAuthTransition({
+          phase: "error",
+          message: "Unable to reach Pagetrail",
+          error: "A network error occurred while loading your profile. Please check your connection and try again.",
+          canRetryProfile: true,
+        });
+        return;
+      }
+
+      const resolvedUsername = profileUsername || localStorage.getItem("username") || "GUEST";
+      const nextSessionId = crypto.randomUUID();
+
+      queryClient.clear();
+      logoutInProgressRef.current = false;
+      localStorage.setItem("access_token", accessToken);
+      localStorage.setItem("username", resolvedUsername);
+
+      await queryClient
+        .prefetchQuery({
+          queryKey: queryKeys.conversations(nextSessionId),
+          queryFn: ({ signal }) =>
+            fetchJson<Conversation[]>(
+              (input, init = {}) => {
+                const headers = new Headers(init.headers);
+                headers.set("Authorization", `Bearer ${accessToken}`);
+                return fetch(input, { ...init, headers });
+              },
+              "/api/conversations",
+              signal,
+              "Unable to load conversations.",
+            ),
+        })
+        .catch(() => undefined);
+
+      setQuerySessionId(nextSessionId);
+      setUsername(resolvedUsername);
+      setIsLoggedIn(true);
+      setIsRegisterMode(false);
+      setAuthTransition({ phase: "idle" });
+      navigate(protectedRedirect());
+    },
+    [navigate],
+  );
+
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (authInFlightRef.current) return;
+    authInFlightRef.current = true;
     setError("");
     setIsSubmitting(true);
 
@@ -646,6 +741,12 @@ function App() {
     const userVal = (target.elements.namedItem("username") as HTMLInputElement).value.trim();
     const password = (target.elements.namedItem("password") as HTMLInputElement).value;
     const registering = route === "signup" || isRegisterMode;
+
+    setAuthTransition({
+      phase: "authenticating",
+      message: registering ? "Creating your account..." : "Signing you in...",
+      detail: "Verifying your credentials...",
+    });
 
     try {
       if (registering) {
@@ -680,31 +781,33 @@ function App() {
         );
       }
 
-      await completeLogin(await tokenResponse.json(), userVal);
+      const tokenData = (await tokenResponse.json()) as { access_token?: string };
+      if (!tokenData.access_token) {
+        throw new Error("Authentication failed. Please try again.");
+      }
+      localStorage.setItem("access_token", tokenData.access_token);
+      localStorage.setItem("username", userVal);
+      await initializeAuthenticatedSession(tokenData.access_token, userVal);
     } catch (err) {
+      setAuthTransition({ phase: "idle" });
       setError(err instanceof Error ? err.message : "Authentication failed.");
     } finally {
+      authInFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
 
-  const completeLogin = (data: { access_token?: string }, signedInUsername: string) => {
-    if (!data.access_token) {
-      throw new Error("Authentication failed. Please try again.");
-    }
-    queryClient.clear();
-    logoutInProgressRef.current = false;
-    setQuerySessionId(crypto.randomUUID());
-    localStorage.setItem("access_token", data.access_token);
-    localStorage.setItem("username", signedInUsername);
-    setUsername(signedInUsername);
-    setIsLoggedIn(true);
-    setIsRegisterMode(false);
-    navigate(protectedRedirect());
-  };
-
   const handleGoogleSuccess = async (credential: string) => {
+    if (authInFlightRef.current) return;
+    authInFlightRef.current = true;
     setError("");
+    setIsSubmitting(true);
+    setAuthTransition({
+      phase: "authenticating",
+      message: "Signing you in...",
+      detail: "Verifying your Google account...",
+    });
+
     try {
       const response = await fetch("/api/auth/google", {
         method: "POST",
@@ -715,19 +818,40 @@ function App() {
       if (!response.ok) {
         throw new Error(publicErrorMessage(data.detail, "Google Sign-In failed."));
       }
-      const profileResponse = await fetch("/api/auth/me", {
-        headers: { Authorization: `Bearer ${data.access_token}` },
-      });
-      if (!profileResponse.ok) {
-        const profileError = await profileResponse.json().catch(() => ({}));
-        throw new Error(
-          publicErrorMessage(profileError.detail, "Google Sign-In failed."),
-        );
+      if (!data.access_token) {
+        throw new Error("Google Sign-In failed. Please try again.");
       }
-      const profile = await profileResponse.json();
-      await completeLogin(data, profile.username);
+      localStorage.setItem("access_token", data.access_token);
+      await initializeAuthenticatedSession(data.access_token);
     } catch (err) {
+      setAuthTransition({ phase: "idle" });
       setError(err instanceof Error ? err.message : "Google Sign-In failed.");
+    } finally {
+      authInFlightRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRetryWorkspaceInit = async () => {
+    if (authInFlightRef.current) return;
+    const token = localStorage.getItem("access_token");
+    if (!token) {
+      setAuthTransition({ phase: "idle" });
+      return;
+    }
+    authInFlightRef.current = true;
+    try {
+      await initializeAuthenticatedSession(token);
+    } finally {
+      authInFlightRef.current = false;
+    }
+  };
+
+  const handleReturnToLogin = () => {
+    setAuthTransition({ phase: "idle" });
+    setError("");
+    if (route !== "login" && route !== "signup") {
+      navigate("/login");
     }
   };
 
@@ -1330,6 +1454,19 @@ function App() {
   }
 
   if (route === "login" || route === "signup") {
+    if (authTransition.phase !== "idle") {
+      return (
+        <AuthLoadingScreen
+          phase={authTransition.phase}
+          message={authTransition.message}
+          detail={authTransition.phase === "error" ? undefined : authTransition.detail}
+          error={authTransition.phase === "error" ? authTransition.error : undefined}
+          canRetry={authTransition.phase === "error" ? authTransition.canRetryProfile : false}
+          onRetry={handleRetryWorkspaceInit}
+          onReturnToLogin={handleReturnToLogin}
+        />
+      );
+    }
     return (
       <AuthPage
         error={error}
@@ -1348,12 +1485,24 @@ function App() {
   }
 
   if (route === "app" && !isLoggedIn) {
-    return <main aria-busy="true">Checking authentication…</main>;
+    return (
+      <AuthLoadingScreen
+        phase="authenticating"
+        message="Checking authentication..."
+        detail="Verifying your session..."
+      />
+    );
   }
 
   if (route === "github-setup") {
     if (!isLoggedIn || !querySessionId) {
-      return <main aria-busy="true">Checking authentication…</main>;
+      return (
+        <AuthLoadingScreen
+          phase="authenticating"
+          message="Checking authentication..."
+          detail="Verifying your session..."
+        />
+      );
     }
     return (
       <GitHubSetup
@@ -1367,7 +1516,13 @@ function App() {
   if (route === "projects") {
     if (!isLoggedIn || !querySessionId) {
       navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
-      return <main aria-busy="true">Checking authentication…</main>;
+      return (
+        <AuthLoadingScreen
+          phase="authenticating"
+          message="Checking authentication..."
+          detail="Verifying your session..."
+        />
+      );
     }
     return (
       <Projects
@@ -1383,7 +1538,13 @@ function App() {
   if (route === "overview") {
     if (!isLoggedIn || !querySessionId) {
       navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
-      return <main aria-busy="true">Checking authentication…</main>;
+      return (
+        <AuthLoadingScreen
+          phase="authenticating"
+          message="Checking authentication..."
+          detail="Verifying your session..."
+        />
+      );
     }
     return (
       <Overview
