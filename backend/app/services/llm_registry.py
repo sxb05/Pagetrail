@@ -18,6 +18,55 @@ USER_SELECTABLE_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-3.1-flash-lite",
 )
 
+DEFAULT_MODEL_POLICY_NAME = "pagetrail_default_v1"
+DEFAULT_MODEL_PREFERENCE: tuple[str, ...] = (
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+)
+
+MODEL_DISPLAY_NAMES: dict[str, str] = {
+    "gemini-3.1-flash-lite": "Gemini Flash-Lite",
+    "gemini-2.5-flash": "Gemini Flash",
+    "gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
+    "gemini-3.8": "Gemini 3.8",
+    "gemini-3.5": "Gemini 3.5",
+    "@cf/zai-org/glm-4.7-flash": "GLM-4.7 Flash",
+    "openai/gpt-oss-120b": "GPT-OSS 120B",
+    "openrouter/free": "OpenRouter Free",
+}
+
+
+def get_model_display_name(model_id: str) -> str:
+    return MODEL_DISPLAY_NAMES.get(model_id, model_id)
+
+
+def get_preferred_model_order() -> tuple[str, ...]:
+    """Return the central application-owned Gemini model preference order."""
+    configured = [
+        item.strip()
+        for item in getattr(settings, "LLM_DEFAULT_MODEL_PREFERENCE", "").split(",")
+        if item.strip()
+    ]
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for candidate in [*configured, *DEFAULT_MODEL_PREFERENCE, *USER_SELECTABLE_GEMINI_MODELS]:
+        if candidate in seen:
+            continue
+        known = KNOWN_MODELS.get(("gemini", candidate))
+        if known is not None and not known.deprecated:
+            seen.add(candidate)
+            ordered.append(candidate)
+    return tuple(ordered)
+
+
+def resolve_policy_model() -> str:
+    """Return the primary model selected by Pagetrail's application policy."""
+    for candidate in get_preferred_model_order():
+        known = KNOWN_MODELS.get(("gemini", candidate))
+        if known is not None and (known.enabled_fallback or candidate in DEFAULT_MODEL_PREFERENCE):
+            return candidate
+    return DEFAULT_MODEL
+
 
 @dataclass(frozen=True)
 class ModelEntry:
@@ -254,11 +303,12 @@ def build_candidate_chain(
         if not _is_provider_configured(provider):
             continue
         if provider == "gemini":
-            fallback_ids = [
+            configured_fallbacks = [
                 m.strip()
                 for m in settings.LLM_GEMINI_FALLBACK_MODELS.split(",")
                 if m.strip()
             ]
+            fallback_ids = list(dict.fromkeys([*get_preferred_model_order(), *configured_fallbacks]))
             for model_id in fallback_ids:
                 if discovered_gemini is not None and model_id not in discovered_gemini:
                     continue

@@ -60,6 +60,7 @@ class Settings(BaseSettings):
 
     # Multi-provider LLM routing and failover policy
     LLM_FAILOVER_ENABLED: bool = True
+    LLM_DEFAULT_MODEL_PREFERENCE: str = "gemini-3.1-flash-lite,gemini-2.5-flash"
     LLM_PROVIDER_PRIORITY: str = "gemini,cloudflare,groq,openrouter"
     LLM_GEMINI_FALLBACK_MODELS: str = "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.1-flash-lite"
     LLM_CLOUDFLARE_MODEL: str = "@cf/zai-org/glm-4.7-flash"

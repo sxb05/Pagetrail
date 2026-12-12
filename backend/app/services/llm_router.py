@@ -15,12 +15,19 @@ from pydantic import Field
 
 from app.core.config import settings
 from app.services.llm_providers import create_provider_chat_model
-from app.services.llm_registry import ModelEntry, build_candidate_chain
+from app.services.llm_registry import (
+    DEFAULT_MODEL_POLICY_NAME,
+    ModelEntry,
+    build_candidate_chain,
+    get_model_display_name,
+)
 from app.services.llm_resilience import (
+    ClassifiedFailure,
     circuit_breakers,
     classify_llm_error,
     routing_metrics,
 )
+from app.services.status_channel import emit_status_event
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +41,18 @@ class RoutingDecision:
     fallback_used: bool
     attempts: int
     total_duration_ms: float
+    policy_name: str = DEFAULT_MODEL_POLICY_NAME
+    preferred_model: str = ""
+    attempted_models: tuple[str, ...] = ()
+    failure_category: str | None = None
+
+    @property
+    def attempt_count(self) -> int:
+        return self.attempts
+
+    @property
+    def routing_duration_ms(self) -> float:
+        return self.total_duration_ms
 
 
 _LAST_ROUTING_DECISION: ContextVar[RoutingDecision | None] = ContextVar(
@@ -130,6 +149,9 @@ class RoutedChatModel(BaseChatModel):
 
         skipped_providers: set[str] = set()
         last_exc: Exception | None = None
+        last_failed_entry: ModelEntry | None = None
+        last_failure: ClassifiedFailure | None = None
+        attempted_models: list[str] = []
         attempt_num = 0
 
         for idx, entry in enumerate(candidates):
@@ -145,7 +167,31 @@ class RoutedChatModel(BaseChatModel):
                 continue
 
             attempt_num += 1
+            attempted_models.append(entry.model_id)
             is_fallback = idx > 0 or entry.model_id != self.requested_model
+            if last_failed_entry is not None and last_failure is not None:
+                prev_name = get_model_display_name(last_failed_entry.model_id)
+                next_name = get_model_display_name(entry.model_id)
+                emit_status_event(
+                    "model_fallback",
+                    {
+                        "previous_model": last_failed_entry.model_id,
+                        "previous_display_name": prev_name,
+                        "next_model": entry.model_id,
+                        "next_display_name": next_name,
+                        "reason": last_failure.category.value,
+                        "message": f"{prev_name} is temporarily unavailable. Switching to {next_name}.",
+                    },
+                )
+            emit_status_event(
+                "model_attempt",
+                {
+                    "model": entry.model_id,
+                    "display_name": get_model_display_name(entry.model_id),
+                    "provider": entry.provider,
+                    "attempt": attempt_num,
+                },
+            )
             routing_metrics.record_attempt(entry.provider, entry.model_id, is_fallback=is_fallback)
             attempt_start = time.monotonic()
             try:
@@ -155,14 +201,26 @@ class RoutedChatModel(BaseChatModel):
                 total_ms = (time.monotonic() - start_total) * 1000.0
                 circuit_breakers.record_success(entry.provider, entry.model_id)
                 routing_metrics.record_success(used_fallback=is_fallback)
+                emit_status_event(
+                    "model_selected",
+                    {
+                        "actual_model": entry.model_id,
+                        "display_name": get_model_display_name(entry.model_id),
+                        "provider": entry.provider,
+                        "fallback_used": is_fallback,
+                    },
+                )
 
                 decision = RoutingDecision(
                     request_id=request_id,
                     requested_model=self.requested_model,
+                    preferred_model=candidates[0].model_id if candidates else self.requested_model,
+                    attempted_models=tuple(attempted_models),
                     actual_provider=entry.provider,
                     actual_model=entry.model_id,
                     fallback_used=is_fallback,
                     attempts=attempt_num,
+                    failure_category=last_failure.category.value if last_failure else None,
                     total_duration_ms=round(total_ms, 2),
                 )
                 _LAST_ROUTING_DECISION.set(decision)
@@ -193,6 +251,8 @@ class RoutedChatModel(BaseChatModel):
                 duration_ms = (time.monotonic() - attempt_start) * 1000.0
                 classification = classify_llm_error(exc)
                 last_exc = exc
+                last_failed_entry = entry
+                last_failure = classification
                 routing_metrics.record_error(entry.provider, entry.model_id)
                 circuit_breakers.record_failure(entry.provider, entry.model_id, classification)
                 if classification.account_wide:
@@ -236,6 +296,9 @@ class RoutedChatModel(BaseChatModel):
 
         skipped_providers: set[str] = set()
         last_exc: Exception | None = None
+        last_failed_entry: ModelEntry | None = None
+        last_failure: ClassifiedFailure | None = None
+        attempted_models: list[str] = []
         attempt_num = 0
 
         for idx, entry in enumerate(candidates):
@@ -245,7 +308,31 @@ class RoutedChatModel(BaseChatModel):
                 continue
 
             attempt_num += 1
+            attempted_models.append(entry.model_id)
             is_fallback = idx > 0 or entry.model_id != self.requested_model
+            if last_failed_entry is not None and last_failure is not None:
+                prev_name = get_model_display_name(last_failed_entry.model_id)
+                next_name = get_model_display_name(entry.model_id)
+                emit_status_event(
+                    "model_fallback",
+                    {
+                        "previous_model": last_failed_entry.model_id,
+                        "previous_display_name": prev_name,
+                        "next_model": entry.model_id,
+                        "next_display_name": next_name,
+                        "reason": last_failure.category.value,
+                        "message": f"{prev_name} is temporarily unavailable. Switching to {next_name}.",
+                    },
+                )
+            emit_status_event(
+                "model_attempt",
+                {
+                    "model": entry.model_id,
+                    "display_name": get_model_display_name(entry.model_id),
+                    "provider": entry.provider,
+                    "attempt": attempt_num,
+                },
+            )
             routing_metrics.record_attempt(entry.provider, entry.model_id, is_fallback=is_fallback)
             attempt_start = time.monotonic()
             emitted_any = False
@@ -254,6 +341,16 @@ class RoutedChatModel(BaseChatModel):
                 target = self._prepare_target(entry)
                 for chunk in target._stream(messages, stop=stop, run_manager=run_manager, **kwargs):
                     if _chunk_has_visible_or_tool_output(chunk):
+                        if not emitted_any:
+                            emit_status_event(
+                                "model_selected",
+                                {
+                                    "actual_model": entry.model_id,
+                                    "display_name": get_model_display_name(entry.model_id),
+                                    "provider": entry.provider,
+                                    "fallback_used": is_fallback,
+                                },
+                            )
                         emitted_any = True
                     yield chunk
 
@@ -261,14 +358,27 @@ class RoutedChatModel(BaseChatModel):
                 total_ms = (time.monotonic() - start_total) * 1000.0
                 circuit_breakers.record_success(entry.provider, entry.model_id)
                 routing_metrics.record_success(used_fallback=is_fallback)
+                if not emitted_any:
+                    emit_status_event(
+                        "model_selected",
+                        {
+                            "actual_model": entry.model_id,
+                            "display_name": get_model_display_name(entry.model_id),
+                            "provider": entry.provider,
+                            "fallback_used": is_fallback,
+                        },
+                    )
                 _LAST_ROUTING_DECISION.set(
                     RoutingDecision(
                         request_id=request_id,
                         requested_model=self.requested_model,
+                        preferred_model=candidates[0].model_id if candidates else self.requested_model,
+                        attempted_models=tuple(attempted_models),
                         actual_provider=entry.provider,
                         actual_model=entry.model_id,
                         fallback_used=is_fallback,
                         attempts=attempt_num,
+                        failure_category=last_failure.category.value if last_failure else None,
                         total_duration_ms=round(total_ms, 2),
                     )
                 )
@@ -288,6 +398,8 @@ class RoutedChatModel(BaseChatModel):
                 duration_ms = (time.monotonic() - attempt_start) * 1000.0
                 classification = classify_llm_error(exc)
                 last_exc = exc
+                last_failed_entry = entry
+                last_failure = classification
                 routing_metrics.record_error(entry.provider, entry.model_id)
                 circuit_breakers.record_failure(entry.provider, entry.model_id, classification)
                 if classification.account_wide:

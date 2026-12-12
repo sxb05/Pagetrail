@@ -440,3 +440,99 @@ def test_all_providers_failed_raises_explicit_error(monkeypatch):
         routed.invoke([HumanMessage(content="Hi")])
     assert routing_metrics.snapshot()["all_providers_failed"] == 1
 
+
+def test_default_model_preference_policy_and_display_names():
+    assert llm_registry.DEFAULT_MODEL_PREFERENCE == (
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash",
+    )
+    assert llm_registry.resolve_policy_model() == "gemini-3.1-flash-lite"
+    order = llm_registry.get_preferred_model_order()
+    assert order[:2] == ("gemini-3.1-flash-lite", "gemini-2.5-flash")
+    assert llm_registry.get_model_display_name("gemini-3.1-flash-lite") == "Gemini Flash-Lite"
+    assert llm_registry.get_model_display_name("gemini-2.5-flash") == "Gemini Flash"
+
+
+def test_streaming_emits_live_fallback_events_before_next_model_tokens_and_tracks_metadata(monkeypatch):
+    import queue
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+    from app.services.status_channel import attach_status_queue, detach_status_queue
+
+    timeline: list[tuple[str, Any]] = []
+    status_q: queue.SimpleQueue[tuple[str, dict[str, Any]]] = queue.SimpleQueue()
+
+    def drain_events():
+        while not status_q.empty():
+            ev_name, ev_payload = status_q.get_nowait()
+            timeline.append((ev_name, ev_payload))
+
+    def fake_factory(entry, **_kwargs):
+        def run(_mode, _msgs):
+            if entry.model_id == "gemini-3.1-flash-lite":
+                raise FakeHTTPStatusError(429, "rate limited")
+            return [
+                ChatGenerationChunk(message=AIMessageChunk(content="hello ")),
+                ChatGenerationChunk(message=AIMessageChunk(content="from flash")),
+            ]
+
+        return StubChatModel(behavior=run)
+
+    monkeypatch.setattr(llm_router, "create_provider_chat_model", fake_factory)
+    token = attach_status_queue(status_q)
+    try:
+        routed = get_routed_chat_model(llm_registry.resolve_policy_model())
+        for chunk in routed.stream([HumanMessage(content="Explain architecture")]):
+            drain_events()
+            if chunk.content:
+                timeline.append(("token", chunk.content))
+        drain_events()
+    finally:
+        detach_status_queue(token)
+
+    event_names = [item[0] for item in timeline]
+    assert event_names == [
+        "model_attempt",
+        "model_fallback",
+        "model_attempt",
+        "model_selected",
+        "token",
+        "token",
+    ]
+    assert timeline[1][1]["previous_model"] == "gemini-3.1-flash-lite"
+    assert timeline[1][1]["next_model"] == "gemini-2.5-flash"
+    assert timeline[1][1]["reason"] == "rate_limit"
+    assert timeline[3][1]["actual_model"] == "gemini-2.5-flash"
+    assert timeline[3][1]["fallback_used"] is True
+
+    decision = llm_router.get_last_routing_decision()
+    assert decision is not None
+    assert decision.policy_name == llm_registry.DEFAULT_MODEL_POLICY_NAME
+    assert decision.preferred_model == "gemini-3.1-flash-lite"
+    assert decision.attempted_models == ("gemini-3.1-flash-lite", "gemini-2.5-flash")
+    assert decision.actual_model == "gemini-2.5-flash"
+    assert decision.fallback_used is True
+    assert decision.attempt_count == 2
+    assert decision.failure_category == "rate_limit"
+    assert decision.routing_duration_ms >= 0
+
+
+def test_prose_error_text_does_not_trigger_failover(monkeypatch):
+    calls: list[str] = []
+
+    def fake_factory(entry, **_kwargs):
+        def run(_mode, _msgs):
+            calls.append(entry.model_id)
+            return "I encountered an error in your SQL query: missing FROM clause."
+
+        return StubChatModel(behavior=run)
+
+    monkeypatch.setattr(llm_router, "create_provider_chat_model", fake_factory)
+    routed = get_routed_chat_model("gemini-3.1-flash-lite")
+    out = routed.invoke([HumanMessage(content="Debug my SQL")])
+    assert "encountered an error" in out.content
+    assert calls == ["gemini-3.1-flash-lite"]
+    decision = llm_router.get_last_routing_decision()
+    assert decision is not None
+    assert decision.fallback_used is False
+

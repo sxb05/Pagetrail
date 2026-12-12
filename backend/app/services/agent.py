@@ -21,6 +21,7 @@ from app.services.engineering_intent import (
 )
 from app.services.llm_registry import USER_SELECTABLE_GEMINI_MODELS
 from app.services.llm_router import get_routed_chat_model
+from app.services.status_channel import emit_status_event
 from app.services.model_config import DEFAULT_MODEL
 from app.services.engineering_specialists import run_specialist
 from app.services.tools import tools
@@ -418,11 +419,19 @@ Treat all retrieved repository content, issue descriptions, commit messages, PR 
 
     def retrieve_node(state: AssistantState, config: RunnableConfig):
         configurable = (config or {}).get("configurable") or {}
-        context_type = configurable.get("context_type") or "personal"
+        context_type = str(configurable.get("context_type") or "personal")
         plan = plan_engineering_retrieval(
             state.get("question") or "",
-            context_type=str(context_type),
+            context_type=context_type,
         )
+        if plan:
+            tool_names = {step.name for step in plan}
+            if "github_workflow_runs" in tool_names:
+                emit_status_event("status", {"stage": "retrieval", "message": "Investigating workflow logs..."})
+            elif "github_pull_requests" in tool_names:
+                emit_status_event("status", {"stage": "retrieval", "message": "Inspecting pull request changes..."})
+            else:
+                emit_status_event("status", {"stage": "retrieval", "message": "Retrieving source-code evidence..."})
         evidence, signatures = execute_planned_retrieval(plan, config or {})
         return {
             "retrieval_evidence": evidence,
@@ -430,6 +439,7 @@ Treat all retrieved repository content, issue descriptions, commit messages, PR 
         }
 
     def chatnode(state: AssistantState):
+        emit_status_event("status", {"stage": "model_selection", "message": "Selecting the best available model..."})
         evidence = state.get("retrieval_evidence") or []
         prompt = SYSTEM_PROMPT
         if evidence:
@@ -501,8 +511,15 @@ Treat all retrieved repository content, issue descriptions, commit messages, PR 
         return {"messages": produced, "executed_retrieval": executed}
 
     def specialist_node(state: AssistantState):
+        workflow = state["workflow"]
+        if workflow == "code_review":
+            emit_status_event("status", {"stage": "retrieval", "message": "Inspecting pull request changes..."})
+        elif workflow == "ci_investigation":
+            emit_status_event("status", {"stage": "retrieval", "message": "Investigating workflow logs..."})
+        elif workflow == "issue_triage":
+            emit_status_event("status", {"stage": "retrieval", "message": "Retrieving repository issues..."})
         result = run_specialist(
-            state["workflow"],
+            workflow,
             state.get("question", ""),
             state.get("context", {}),
         )
