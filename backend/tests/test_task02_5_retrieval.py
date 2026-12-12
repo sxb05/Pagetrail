@@ -613,4 +613,116 @@ def test_code_investigation_plans_and_retrieves_db_session_files(monkeypatch) ->
     assert "backend/app/services/rag.py" in rag_paths
     assert "backend/app/services/agent.py" in rag_paths
     assert "backend/app/api/routes/chat.py" in rag_paths
+    assert "backend/app/api/routes/projects.py" in rag_paths
+
+    auth_plan = plan_engineering_retrieval(
+        "Investigate how JWT authentication and permissions work",
+        context_type="repository",
+    )
+    auth_paths = [
+        step.arguments.get("path")
+        for step in auth_plan
+        if step.name == "github_read_file"
+    ]
+    assert "backend/app/api/routes/auth.py" in auth_paths
+    assert "backend/app/db/identity.py" in auth_paths
+    assert "backend/app/services/project_operations.py" in auth_paths
+
+
+def test_missing_file_triggers_directory_fallback_and_preserves_error_evidence(monkeypatch) -> None:
+    from app.services import engineering_intent
+    from app.services.engineering_intent import (
+        RetrievalStep,
+        execute_planned_retrieval,
+        tool_call_signature,
+    )
+
+    class FakeReadFileTool:
+        name = "github_read_file"
+
+        def func(self, runtime: Any = None, path: str = "", **_: Any) -> dict[str, Any]:
+            if path == "db.py":
+                return {"error": "File not found: db.py", "sources": []}
+            if path == "backend/app/":
+                return {
+                    "path": "backend/app/",
+                    "entries": ["db/session.py", "db/identity.py"],
+                    "sources": [{"label": "backend/app/", "source_type": "github_directory"}],
+                }
+            return {"error": f"Unexpected path: {path}", "sources": []}
+
+    monkeypatch.setattr(engineering_intent, "_tool_by_name", lambda _name: FakeReadFileTool())
+
+    plan = [
+        RetrievalStep(
+            name="github_read_file",
+            arguments={"path": "db.py"},
+        )
+    ]
+    evidence, executed = execute_planned_retrieval(
+        plan,
+        {"configurable": {"user_id": 1, "project_id": 42, "repository_id": 99}},
+    )
+
+    assert len(evidence) == 2
+    assert evidence[0]["status"] == "error"
+    assert evidence[0]["error"] == "File not found: db.py"
+    assert evidence[1]["status"] == "ok"
+    assert evidence[1]["arguments"]["path"] == "backend/app/"
+    assert evidence[1]["fallback_for"] == "db.py"
+    assert len(executed) == 2
+
+
+def test_serialize_retrieval_evidence_preserves_all_files_and_flags_truncation() -> None:
+    from app.services.engineering_intent import serialize_retrieval_evidence
+
+    evidence = [
+        {
+            "tool": "github_read_file",
+            "arguments": {"path": "backend/app/db/session.py"},
+            "status": "ok",
+            "error": None,
+            "result": {
+                "path": "backend/app/db/session.py",
+                "commit_sha": "abc1234",
+                "content": "A" * 15_000,
+            },
+        },
+        {
+            "tool": "github_read_file",
+            "arguments": {"path": "backend/app/db/identity.py"},
+            "status": "ok",
+            "error": None,
+            "result": {
+                "path": "backend/app/db/identity.py",
+                "commit_sha": "def5678",
+                "content": "B" * 15_000,
+            },
+        },
+    ]
+
+    serialized, truncated = serialize_retrieval_evidence(evidence, max_chars=8_000)
+    assert truncated is True
+    parsed = json.loads(serialized)
+    assert len(parsed) == 2
+    assert parsed[0]["result"]["path"] == "backend/app/db/session.py"
+    assert parsed[1]["result"]["path"] == "backend/app/db/identity.py"
+    assert parsed[1]["result"]["commit_sha"] == "def5678"
+
+
+def test_system_prompt_enforces_evidence_separation_and_adaptive_formatting() -> None:
+    import inspect
+    from app.services import agent as agent_module
+
+    source = inspect.getsource(agent_module.build_agent)
+    for expected_phrase in (
+        "Verified implementation",
+        "Observed runtime behavior",
+        "Inference",
+        "Recommendation",
+        "Injected project or repository context",
+        "Live GitHub data retrieved during the current request",
+        "Never describe injected metadata as a live API result",
+    ):
+        assert expected_phrase in source
 
