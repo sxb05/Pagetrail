@@ -1,5 +1,8 @@
+import contextvars
 import logging
+import queue
 import re
+import threading
 import uuid
 import json
 from pathlib import Path
@@ -38,7 +41,9 @@ from app.services.engineering_context import (
     resolve_conversation_context,
 )
 from app.services.engineering_specialists import classify_workflow
+from app.services.llm_registry import get_model_display_name, resolve_policy_model
 from app.services.llm_router import get_last_routing_decision, reset_routing_decision
+from app.services.status_channel import attach_status_queue, detach_status_queue
 from app.services.tools import get_tool_sources, reset_tool_sources
 from app.services.github_sync import GitHubSyncError
 from app.services.project_operations import get_project
@@ -61,7 +66,7 @@ MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 class ChatRequest(BaseModel):
     thread_id: str
     message: str = Field(min_length=1, max_length=20_000)
-    model: str = "gemini-3.1-flash-lite"
+    model: str | None = None
 
 
 class ConversationCreate(BaseModel):
@@ -378,6 +383,23 @@ def _finish_engineering_run(
     db.commit()
 
 
+def _apply_routing_metadata(metadata: dict[str, Any], routing_decision: Any) -> None:
+    if routing_decision is None:
+        return
+    metadata["policy_name"] = getattr(routing_decision, "policy_name", "pagetrail_default_v1")
+    metadata["preferred_model"] = getattr(routing_decision, "preferred_model", routing_decision.requested_model)
+    metadata["attempted_models"] = list(getattr(routing_decision, "attempted_models", ()) or (routing_decision.actual_model,))
+    metadata["requested_model"] = routing_decision.requested_model
+    metadata["model_used"] = routing_decision.actual_model
+    metadata["model_display_name"] = get_model_display_name(routing_decision.actual_model)
+    metadata["provider_used"] = routing_decision.actual_provider
+    metadata["fallback_used"] = routing_decision.fallback_used
+    metadata["attempt_count"] = getattr(routing_decision, "attempt_count", routing_decision.attempts)
+    metadata["failure_category"] = getattr(routing_decision, "failure_category", None)
+    metadata["routing_duration_ms"] = getattr(routing_decision, "routing_duration_ms", routing_decision.total_duration_ms)
+    metadata["request_id"] = routing_decision.request_id
+
+
 def _sse_event(event_name: str, payload: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -644,7 +666,8 @@ def chat(
 
             reset_routing_decision()
             reset_tool_sources()
-            agent = get_agent(request.model)
+            policy_model = resolve_policy_model()
+            agent = get_agent(policy_model)
             checkpoint_thread_id = build_checkpoint_thread_id(current_user.id, request.thread_id)
 
             with checkpoint_user_identity(current_user.id):
@@ -708,11 +731,7 @@ def chat(
         "sources": sources,
     }
     routing_decision = get_last_routing_decision()
-    if routing_decision is not None:
-        metadata["requested_model"] = routing_decision.requested_model
-        metadata["model_used"] = routing_decision.actual_model
-        metadata["provider_used"] = routing_decision.actual_provider
-        metadata["fallback_used"] = routing_decision.fallback_used
+    _apply_routing_metadata(metadata, routing_decision)
     if run_id is not None:
         metadata["run_id"] = run_id
 
@@ -802,7 +821,23 @@ def chat_stream(
     def event_generator():
         run_id: int | None = None
         result: dict[str, Any] = {}
+        stream_routing_decision = None
         try:
+            yield _sse_event(
+                "status",
+                {"stage": "understanding", "message": "Understanding your request..."},
+            )
+            if context_type == "project":
+                yield _sse_event(
+                    "status",
+                    {"stage": "context", "message": "Checking your project context..."},
+                )
+            elif context_type == "repository":
+                yield _sse_event(
+                    "status",
+                    {"stage": "context", "message": "Checking your linked repository..."},
+                )
+
             document_context = retrieve_scoped_documents(
                 safe_message,
                 thread_id=request.thread_id,
@@ -863,6 +898,11 @@ def chat_stream(
                 )
 
             if short_circuit_answer is None:
+                if safe_chunks:
+                    yield _sse_event(
+                        "status",
+                        {"stage": "retrieval", "message": "Searching relevant documents..."},
+                    )
                 context_parts = []
                 if project_context.get("type") != "personal":
                     context_parts.append(
@@ -905,7 +945,8 @@ def chat_stream(
 
                 reset_routing_decision()
                 reset_tool_sources()
-                agent = get_agent(request.model)
+                policy_model = resolve_policy_model()
+                agent = get_agent(policy_model)
                 checkpoint_thread_id = build_checkpoint_thread_id(current_user.id, request.thread_id)
                 graph_input = {
                     "messages": [{"role": "user", "content": prompt}],
@@ -928,42 +969,97 @@ def chat_stream(
 
                 streamed_parts: list[str] = []
                 if hasattr(agent, "stream"):
-                    stream_sentinel = object()
-                    with checkpoint_user_identity(current_user.id):
-                        stream_iter = iter(
-                            agent.stream(
-                                graph_input,
-                                config=graph_config,
-                                stream_mode=["messages", "values"],
-                            )
-                        )
-                    while True:
-                        with checkpoint_user_identity(current_user.id):
-                            event_item = next(stream_iter, stream_sentinel)
-                        if event_item is stream_sentinel:
-                            break
-                        if isinstance(event_item, tuple) and len(event_item) == 2:
-                            mode, payload = event_item
-                        else:
-                            mode, payload = "values", event_item
+                    live_queue: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
+                    status_queue: queue.SimpleQueue[tuple[str, dict[str, Any]]] = queue.SimpleQueue()
+                    cancel_event = threading.Event()
+                    worker_state: dict[str, Any] = {"routing_decision": None, "error": None}
 
-                        if mode == "messages" and isinstance(payload, tuple) and len(payload) == 2:
-                            chunk, chunk_meta = payload
-                            node_name = (
-                                chunk_meta.get("langgraph_node")
-                                if isinstance(chunk_meta, dict)
-                                else None
-                            )
-                            if node_name in {"chatbot", "specialist_response"}:
-                                delta_text = _extract_chunk_text(chunk)
-                                if delta_text:
-                                    streamed_parts.append(delta_text)
-                                    yield _sse_event("delta", {"text": delta_text})
-                        elif mode == "values" and isinstance(payload, dict):
-                            result = payload
+                    def _forward_status_events():
+                        while True:
+                            try:
+                                ev_name, ev_payload = status_queue.get_nowait()
+                                live_queue.put(("sse", (ev_name, ev_payload)))
+                            except queue.Empty:
+                                break
+
+                    def _stream_worker():
+                        token = attach_status_queue(status_queue)
+                        try:
+                            with checkpoint_user_identity(current_user.id):
+                                for item in agent.stream(
+                                    graph_input,
+                                    config=graph_config,
+                                    stream_mode=["messages", "values"],
+                                ):
+                                    _forward_status_events()
+                                    if cancel_event.is_set():
+                                        break
+                                    live_queue.put(("graph", item))
+                            _forward_status_events()
+                            worker_state["routing_decision"] = get_last_routing_decision()
+                        except Exception as worker_exc:
+                            _forward_status_events()
+                            worker_state["routing_decision"] = get_last_routing_decision()
+                            worker_state["error"] = worker_exc
+                        finally:
+                            detach_status_queue(token)
+                            live_queue.put(("end", None))
+
+                    worker_ctx = contextvars.copy_context()
+                    worker_thread = threading.Thread(
+                        target=worker_ctx.run,
+                        args=(_stream_worker,),
+                        daemon=True,
+                    )
+                    worker_thread.start()
+                    try:
+                        while True:
+                            kind, item = live_queue.get()
+                            if kind == "end":
+                                break
+                            if kind == "sse":
+                                ev_name, ev_payload = item
+                                yield _sse_event(ev_name, ev_payload)
+                                continue
+                            event_item = item
+                            if isinstance(event_item, tuple) and len(event_item) == 2:
+                                mode, payload = event_item
+                            else:
+                                mode, payload = "values", event_item
+
+                            if mode == "messages" and isinstance(payload, tuple) and len(payload) == 2:
+                                chunk, chunk_meta = payload
+                                node_name = (
+                                    chunk_meta.get("langgraph_node")
+                                    if isinstance(chunk_meta, dict)
+                                    else None
+                                )
+                                if node_name in {"chatbot", "specialist_response"}:
+                                    delta_text = _extract_chunk_text(chunk)
+                                    if delta_text:
+                                        streamed_parts.append(delta_text)
+                                        yield _sse_event("delta", {"text": delta_text})
+                            elif mode == "values" and isinstance(payload, dict):
+                                result = payload
+                    finally:
+                        cancel_event.set()
+                        worker_thread.join(timeout=1.0)
+
+                    if worker_state["error"] is not None:
+                        raise worker_state["error"]
+                    stream_routing_decision = worker_state["routing_decision"]
                 else:
-                    with checkpoint_user_identity(current_user.id):
-                        result = agent.invoke(graph_input, config=graph_config)
+                    status_queue = queue.SimpleQueue()
+                    status_token = attach_status_queue(status_queue)
+                    try:
+                        with checkpoint_user_identity(current_user.id):
+                            result = agent.invoke(graph_input, config=graph_config)
+                    finally:
+                        detach_status_queue(status_token)
+                    while not status_queue.empty():
+                        ev_name, ev_payload = status_queue.get_nowait()
+                        yield _sse_event(ev_name, ev_payload)
+                    stream_routing_decision = get_last_routing_decision()
                     fallback_text = last_assistant_text(result.get("messages", []))
                     if fallback_text:
                         streamed_parts.append(fallback_text)
@@ -1001,12 +1097,8 @@ def chat_stream(
                 "context_type": context_type,
                 "sources": sources,
             }
-            routing_decision = get_last_routing_decision()
-            if routing_decision is not None:
-                metadata["requested_model"] = routing_decision.requested_model
-                metadata["model_used"] = routing_decision.actual_model
-                metadata["provider_used"] = routing_decision.actual_provider
-                metadata["fallback_used"] = routing_decision.fallback_used
+            routing_decision = stream_routing_decision or get_last_routing_decision()
+            _apply_routing_metadata(metadata, routing_decision)
             if run_id is not None:
                 metadata["run_id"] = run_id
 

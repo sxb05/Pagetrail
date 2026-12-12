@@ -10,7 +10,7 @@ import GitHubSetup from "./GitHubSetup";
 import Aurora from "./Aurora";
 import BranchedMenu from "./components/BranchedMenu";
 import GlideSelect from "./components/GlideSelect";
-import LatticeLoader from "./components/LatticeLoader";
+import LatticeLoader, { type LatticeStatusKind } from "./components/LatticeLoader";
 import AuthLoadingScreen from "./components/AuthLoadingScreen";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
@@ -56,11 +56,25 @@ type MessageMetadata = {
   read_only?: boolean;
   run_id?: number;
   streaming?: boolean;
+  policy_name?: string;
+  preferred_model?: string;
+  attempted_models?: string[];
   requested_model?: string;
   model_used?: string;
+  model_display_name?: string;
   provider_used?: string;
   fallback_used?: boolean;
+  attempt_count?: number;
+  failure_category?: string | null;
+  routing_duration_ms?: number;
+  request_id?: string;
   sources?: MessageSource[];
+};
+type LiveAgentStatus = {
+  stage: string;
+  detail: string;
+  modelDisplayName?: string;
+  statusKind: LatticeStatusKind;
 };
 type ChatMessage = {
   id?: number;
@@ -405,8 +419,8 @@ function App() {
     return typeof window !== "undefined" ? window.innerWidth > 720 : true;
   });
 
-  const [model, setModel] = useState("gemini-3.1-flash-lite");
   const [error, setError] = useState("");
+  const [liveAgentStatus, setLiveAgentStatus] = useState<LiveAgentStatus | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRegisterMode, setIsRegisterMode] = useState(false);
   const [authTransition, setAuthTransition] = useState<AuthTransitionState>({ phase: "idle" });
@@ -1284,6 +1298,11 @@ function App() {
 
       setError("");
       setInput("");
+      setLiveAgentStatus({
+        stage: "understanding",
+        detail: "Understanding your request...",
+        statusKind: "thinking",
+      });
       const userMessage: ChatMessage = { role: "user", content: trimmed };
       const placeholderAssistant: ChatMessage = {
         role: "assistant",
@@ -1301,7 +1320,7 @@ function App() {
           "Content-Type": "application/json",
           Accept: "text/event-stream",
         },
-        body: JSON.stringify({ thread_id: activeThread, message: trimmed, model }),
+        body: JSON.stringify({ thread_id: activeThread, message: trimmed }),
         signal: abortController.signal,
       });
 
@@ -1358,6 +1377,66 @@ function App() {
             }
             return next;
           });
+        } else if (eventName === "status") {
+          const messageText = typeof payload.message === "string" ? payload.message : "";
+          const stageName = typeof payload.stage === "string" ? payload.stage : "thinking";
+          if (messageText) {
+            setLiveAgentStatus((current) => ({
+              stage: stageName,
+              detail: messageText,
+              modelDisplayName: current?.modelDisplayName,
+              statusKind: current?.statusKind ?? "thinking",
+            }));
+          }
+        } else if (eventName === "model_attempt") {
+          const displayName =
+            typeof payload.display_name === "string"
+              ? payload.display_name
+              : typeof payload.model === "string"
+                ? payload.model
+                : undefined;
+          if (displayName) {
+            setLiveAgentStatus({
+              stage: "model_attempt",
+              detail: `Trying ${displayName}...`,
+              modelDisplayName: displayName,
+              statusKind: "attempt",
+            });
+          }
+        } else if (eventName === "model_fallback") {
+          const nextName =
+            typeof payload.next_display_name === "string"
+              ? payload.next_display_name
+              : typeof payload.next_model === "string"
+                ? payload.next_model
+                : undefined;
+          const fallbackMsg =
+            typeof payload.message === "string"
+              ? payload.message
+              : nextName
+                ? `Switching to ${nextName}...`
+                : "Switching to fallback model...";
+          setLiveAgentStatus({
+            stage: "model_fallback",
+            detail: fallbackMsg,
+            modelDisplayName: nextName,
+            statusKind: "fallback",
+          });
+        } else if (eventName === "model_selected") {
+          const displayName =
+            typeof payload.display_name === "string"
+              ? payload.display_name
+              : typeof payload.actual_model === "string"
+                ? payload.actual_model
+                : undefined;
+          if (displayName) {
+            setLiveAgentStatus({
+              stage: "generating",
+              detail: `Generating your response with ${displayName}...`,
+              modelDisplayName: displayName,
+              statusKind: "generating",
+            });
+          }
         } else if (eventName === "delta") {
           const deltaText = typeof payload.text === "string" ? payload.text : "";
           if (!deltaText) return;
@@ -1440,6 +1519,7 @@ function App() {
       streamAbortRef.current = null;
       submitInFlightRef.current = false;
       setLoading(false);
+      setLiveAgentStatus(null);
     }
   }
 
@@ -1708,19 +1788,16 @@ function App() {
             >
               {sidebarOpen ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
             </button>
-            <GlideSelect
-              className="model-picker-control"
-              ariaLabel="Assistant model"
-              prefix={<span className="status-dot" aria-hidden="true" />}
-              value={model}
-              options={[
-                { value: "gemini-3.1-flash-lite", label: "Gemini Flash Lite" },
-                { value: "gemini-2.5-flash", label: "Gemini Flash" },
-              ]}
-              onChange={setModel}
-              size="sm"
-              menuWidth={190}
-            />
+            <div
+              className="assistant-workflow-label"
+              title="Pagetrail automatically selects the best available model and handles failover."
+              aria-label="Automatic model routing"
+            >
+              <span className="status-dot" aria-hidden="true" />{" "}
+              {liveAgentStatus?.modelDisplayName
+                ? `Auto · ${liveAgentStatus.modelDisplayName}`
+                : "Auto · Pagetrail Routing"}
+            </div>
           </div>
           <div className="topbar-actions">
             <ThemeSelector />
@@ -1874,11 +1951,22 @@ function App() {
                   </button>
                 </div>
               )}
-              {messages.map((message, index) => <Message key={`${message.role}-${message.id ?? index}`} message={message} />)}
+              {messages.map((message, index) => (
+                <Message
+                  key={`${message.role}-${message.id ?? index}`}
+                  message={message}
+                  liveStatus={index === messages.length - 1 ? liveAgentStatus : null}
+                />
+              ))}
               {loading && !messages[messages.length - 1]?.metadata?.streaming && (
                 <div className="message-row assistant">
                   <div className="assistant-avatar"><BrandLogo size={15} /></div>
-                  <LatticeLoader label="Pagetrail is thinking" />
+                  <LatticeLoader
+                    label="Pagetrail is thinking"
+                    detail={liveAgentStatus?.detail}
+                    modelBadge={liveAgentStatus?.modelDisplayName}
+                    statusKind={liveAgentStatus?.statusKind}
+                  />
                 </div>
               )}
               <div ref={bottomRef} />
@@ -2037,8 +2125,15 @@ function App() {
   );
 }
 
-function Message({ message }: { message: ChatMessage }) {
+function Message({
+  message,
+  liveStatus,
+}: {
+  message: ChatMessage;
+  liveStatus?: LiveAgentStatus | null;
+}) {
   const isUser = message.role === "user";
+  const modelLabel = message.metadata?.model_display_name || message.metadata?.model_used;
   const workflowLabel = message.metadata?.workflow_type === "code_review"
     ? "Code review"
     : message.metadata?.workflow_type === "ci_investigation"
@@ -2078,21 +2173,26 @@ function Message({ message }: { message: ChatMessage }) {
         {isUser ? (
           <div className="message-text">{message.content}</div>
         ) : message.metadata?.streaming && !message.content ? (
-          <LatticeLoader label="Pagetrail is generating" />
+          <LatticeLoader
+            label="Pagetrail is thinking"
+            detail={liveStatus?.detail || "Preparing response..."}
+            modelBadge={liveStatus?.modelDisplayName}
+            statusKind={liveStatus?.statusKind ?? "thinking"}
+          />
         ) : (
           <AssistantText content={message.content} />
         )}
-        {!isUser && (workflowLabel || sources.length > 0 || message.metadata?.fallback_used) && (
+        {!isUser && (workflowLabel || sources.length > 0 || modelLabel) && (
           <div className="assistant-evidence">
             {workflowLabel && (
               <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
             )}
-            {message.metadata?.fallback_used && message.metadata?.model_used && (
+            {modelLabel && (
               <span
                 className="assistant-workflow-label"
-                title={`Requested ${message.metadata.requested_model || "primary model"}; served by ${message.metadata.provider_used || "fallback"}:${message.metadata.model_used}`}
+                title={`Policy: ${message.metadata?.policy_name || "pagetrail_default_v1"}${message.metadata?.provider_used ? ` (${message.metadata.provider_used}:${message.metadata?.model_used || modelLabel})` : ""}`}
               >
-                Fallback · {message.metadata.model_used}
+                {message.metadata?.fallback_used ? `Fallback · ${modelLabel}` : modelLabel}
               </span>
             )}
             {sources.map((source) => {
