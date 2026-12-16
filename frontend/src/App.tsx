@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { GoogleLogin } from "@react-oauth/google";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useQuery } from "@tanstack/react-query";
@@ -12,6 +12,9 @@ import BranchedMenu from "./components/BranchedMenu";
 import GlideSelect from "./components/GlideSelect";
 import LatticeLoader, { type LatticeStatusKind } from "./components/LatticeLoader";
 import AuthLoadingScreen from "./components/AuthLoadingScreen";
+import EngineeringMessageRenderer, {
+  EngineeringEvidencePanel,
+} from "./components/EngineeringMessageRenderer";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryClient, queryTimes } from "./queryClient";
@@ -177,88 +180,7 @@ function BrandLogo({ size = 20 }: { size?: number }) {
   );
 }
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+?\*\*|`[^`]+`)/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let index = 0;
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > last) {
-      nodes.push(text.slice(last, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith("**")) {
-      nodes.push(<strong key={`${keyPrefix}-b-${index}`}>{token.slice(2, -2)}</strong>);
-    } else {
-      nodes.push(<code key={`${keyPrefix}-c-${index}`}>{token.slice(1, -1)}</code>);
-    }
-    last = match.index + token.length;
-    index += 1;
-  }
-  if (last < text.length) {
-    nodes.push(text.slice(last));
-  }
-  return nodes;
-}
-
-function AssistantText({ content }: { content: string }) {
-  const blocks = content.split(/```/);
-  const elements: ReactNode[] = [];
-
-  blocks.forEach((block, index) => {
-    if (index % 2 === 1) {
-      const newline = block.indexOf("\n");
-      const code = newline === -1 ? block : block.slice(newline + 1);
-      elements.push(
-        <pre key={`code-${index}`} className="message-code">
-          <code>{code.replace(/\n$/, "")}</code>
-        </pre>,
-      );
-      return;
-    }
-
-    let listItems: string[] = [];
-    const flushList = () => {
-      if (!listItems.length) return;
-      const items = listItems;
-      listItems = [];
-      elements.push(
-        <ul key={`ul-${index}-${elements.length}`} className="message-list-items">
-          {items.map((item, itemIndex) => (
-            <li key={itemIndex}>{renderInline(item, `li-${index}-${itemIndex}`)}</li>
-          ))}
-        </ul>,
-      );
-    };
-
-    block.split("\n").forEach((line, lineIndex) => {
-      const bullet = line.match(/^\s*[-*]\s+(.*)$/);
-      if (bullet) {
-        listItems.push(bullet[1]);
-        return;
-      }
-      flushList();
-      const heading = line.match(/^(#{1,3})\s+(.*)$/);
-      if (heading) {
-        const Tag = (`h${heading[1].length}` as "h1" | "h2" | "h3");
-        elements.push(
-          <Tag key={`h-${index}-${lineIndex}`} className="message-heading">
-            {renderInline(heading[2], `h-${index}-${lineIndex}`)}
-          </Tag>,
-        );
-        return;
-      }
-      if (!line.trim()) return;
-      elements.push(
-        <p key={`p-${index}-${lineIndex}`}>{renderInline(line, `p-${index}-${lineIndex}`)}</p>,
-      );
-    });
-    flushList();
-  });
-
-  return <div className="message-text message-text--rich">{elements}</div>;
-}
+// Shared Markdown, code-block, citation, and adaptive layout rendering lives in EngineeringMessageRenderer.
 
 type AuthPageProps = {
   error: string;
@@ -2180,7 +2102,7 @@ function Message({
             statusKind={liveStatus?.statusKind ?? "thinking"}
           />
         ) : (
-          <AssistantText content={message.content} />
+          <EngineeringMessageRenderer content={message.content} metadata={message.metadata} />
         )}
         {!isUser && (workflowLabel || sources.length > 0 || modelLabel) && (
           <div className="assistant-evidence">
@@ -2221,6 +2143,9 @@ function Message({
               );
             })}
           </div>
+        )}
+        {!isUser && (message.metadata?.sources?.length ?? 0) > 0 && (
+          <EngineeringEvidencePanel sources={message.metadata?.sources ?? []} />
         )}
         {!isUser && (
           <div className="message-actions">

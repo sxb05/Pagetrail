@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from "framer-motion";
 import { AlertCircle, ArrowLeft, RefreshCw } from "lucide-react";
 import brandLogoUrl from "../assets/pagetrail-icon.png";
+import Lightfall from "./Lightfall";
 import "./AuthLoadingScreen.css";
 
 export type AuthTransitionPhase = "idle" | "authenticating" | "preparing" | "error";
@@ -24,7 +25,11 @@ export default function AuthLoadingScreen({
   onRetry,
   onReturnToLogin,
 }: AuthLoadingScreenProps) {
-  const reduceMotion = useReducedMotion();
+  const motionReduced = useReducedMotion();
+  const reduceMotion =
+    Boolean(motionReduced) ||
+    (typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
   const isError = phase === "error";
 
   return (
@@ -33,7 +38,32 @@ export default function AuthLoadingScreen({
       aria-busy={!isError}
       aria-labelledby="auth-loading-title"
     >
-      <div className="auth-loading-backdrop" aria-hidden="true" />
+      <div className="auth-loading-backdrop" aria-hidden="true">
+        {!reduceMotion && (
+          <Lightfall
+            className="auth-loading-lightfall"
+            colors={["#FF9B45", "#FF6A35", "#FFD6A0", "#FFFFFF"]}
+            backgroundColor="#1a0e08"
+            speed={0.16}
+            streakCount={3}
+            streakWidth={0.7}
+            streakLength={1.1}
+            density={0.45}
+            twinkle={0.2}
+            glow={0.65}
+            backgroundGlow={0.1}
+            headGlow={0.45}
+            depth={0.6}
+            bloom={0.18}
+            opacity={0.42}
+            mouseInteraction={false}
+            holdToWarp={false}
+            intro={true}
+            paused={Boolean(reduceMotion)}
+            dpr={1.5}
+          />
+        )}
+      </div>
       <motion.section
         className="auth-loading-card"
         initial={reduceMotion ? false : { opacity: 0, scale: 0.97, y: 8 }}
