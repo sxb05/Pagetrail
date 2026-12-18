@@ -41,12 +41,14 @@ from app.services.engineering_context import (
     resolve_conversation_context,
 )
 from app.services.engineering_specialists import classify_workflow
+from app.services.engineering_intent import classify_project_intent
 from app.services.llm_registry import get_model_display_name, resolve_policy_model
 from app.services.llm_router import get_last_routing_decision, reset_routing_decision
 from app.services.status_channel import attach_status_queue, detach_status_queue
 from app.services.tools import get_tool_sources, reset_tool_sources
 from app.services.github_sync import GitHubSyncError
 from app.services.project_operations import get_project
+from app.services.repository_tools import redact_secrets
 from app.services.rag import (
     add_document_to_vector_store,
     rag_documents,
@@ -61,6 +63,22 @@ READ_ONLY_WORKFLOWS = frozenset({"code_review", "ci_investigation", "issue_triag
 
 UPLOAD_DIR.mkdir(exist_ok=True)
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
+
+
+class ConversationRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+def _derive_conversation_title(message: str, max_len: int = 48) -> str:
+    cleaned = re.sub(r"\s+", " ", (message or "").strip())
+    if not cleaned:
+        return "New chat"
+    if len(cleaned) <= max_len:
+        return cleaned
+    truncated = cleaned[: max_len - 1].rsplit(" ", 1)[0].strip()
+    if len(truncated) < 12:
+        truncated = cleaned[: max_len - 1].strip()
+    return f"{truncated}…"
 
 
 class ChatRequest(BaseModel):
@@ -261,6 +279,39 @@ def history(
     ]
 
 
+@router.patch("/api/conversations/{thread_id}")
+def rename_conversation(
+    thread_id: str,
+    payload: ConversationRenameRequest,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    set_session_user_id(db, current_user.id)
+    conversation = (
+        db.query(Conversation)
+        .filter_by(thread_id=thread_id, user_id=current_user.id)
+        .first()
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    authorize_conversation_access(db, conversation, current_user)
+    cleaned_name = re.sub(r"\s+", " ", payload.name.strip())
+    if not cleaned_name:
+        raise HTTPException(status_code=422, detail="Conversation name cannot be empty.")
+    conversation.name = cleaned_name[:80]
+    conversation.updated_at = datetime.now(timezone.utc).isoformat()
+    db.commit()
+    db.refresh(conversation)
+    return {
+        "thread_id": conversation.thread_id,
+        "name": conversation.name,
+        "updated_at": conversation.updated_at,
+        "context_type": conversation.context_type,
+        "project_id": conversation.project_id,
+        "repository_id": conversation.repository_id,
+    }
+
+
 @router.delete("/api/conversations/{thread_id}")
 def remove_conversation(
     thread_id: str,
@@ -381,6 +432,44 @@ def _finish_engineering_run(
         )
     )
     db.commit()
+
+
+def _build_conversational_project_intelligence(
+    db: Session,
+    *,
+    project_id: int,
+    user: CurrentUser,
+    question: str,
+) -> dict[str, Any] | None:
+    intent = classify_project_intent(question)
+    if intent == "project_question":
+        return None
+    from app.services.project_intelligence import (
+        build_personal_workspace,
+        build_project_understanding,
+        extract_meeting_intelligence,
+        generate_project_report,
+        reconcile_project_tasks,
+    )
+
+    payload: dict[str, Any] = {"intent": intent}
+    if intent == "user_work":
+        payload["personal_workspace"] = build_personal_workspace(db, project_id, user)
+    elif intent == "meeting_intelligence":
+        payload["meetings"] = extract_meeting_intelligence(db, project_id, user)
+    elif intent == "blocker_dependency":
+        payload["reconciliation"] = reconcile_project_tasks(db, project_id, user)
+        payload["personal_workspace"] = build_personal_workspace(db, project_id, user)
+    elif intent == "project_report":
+        payload["project_report"] = generate_project_report(db, project_id, user)
+    elif intent == "operation_proposal":
+        payload["understanding"] = build_project_understanding(db, project_id, user)
+        payload["meetings"] = extract_meeting_intelligence(db, project_id, user)
+        payload["approval_note"] = (
+            "Do not claim the database was modified. Present a structured proposal "
+            "that the user can review and approve in the Project Operations panel."
+        )
+    return payload
 
 
 def _apply_routing_metadata(metadata: dict[str, Any], routing_decision: Any) -> None:
@@ -559,6 +648,8 @@ def chat(
         )
 
     conversation.name = safe_message[:48]
+    if conversation.name in {"", "New chat", "New conversation"}:
+        conversation.name = _derive_conversation_title(safe_message)
     conversation.updated_at = datetime.now(timezone.utc).isoformat()
     db.add(
         ChatMessage(
@@ -748,6 +839,8 @@ def chat(
     )
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    if conversation.name in {"", "New chat", "New conversation"}:
+        conversation.name = _derive_conversation_title(safe_message)
     conversation.updated_at = datetime.now(timezone.utc).isoformat()
     db.add(
         ChatMessage(
@@ -909,6 +1002,32 @@ def chat_stream(
                         "UNTRUSTED_PROJECT_CONTEXT_JSON:\n"
                         + json.dumps(project_context, ensure_ascii=False)
                     )
+                    if project_id is not None:
+                        try:
+                            intel = _build_conversational_project_intelligence(
+                                db,
+                                project_id=project_id,
+                                user=current_user,
+                                question=safe_message,
+                            )
+                            if intel is not None:
+                                serialized_intel = redact_secrets(
+                                    json.dumps(intel, ensure_ascii=False, default=str)[:40_000]
+                                )
+                                if contains_jailbreak(serialized_intel):
+                                    serialized_intel = json.dumps(
+                                        {
+                                            "intent": intel.get("intent"),
+                                            "withheld": True,
+                                            "reason": "Potential prompt injection detected in untrusted project records.",
+                                        }
+                                    )
+                                context_parts.append(
+                                    "UNTRUSTED_PROJECT_INTELLIGENCE_JSON:\n"
+                                    + serialized_intel
+                                )
+                        except Exception:
+                            pass
                 if safe_chunks:
                     context_parts.append(
                         "UNTRUSTED_DOCUMENTS_JSON:\n"
@@ -1115,7 +1234,8 @@ def chat_stream(
             )
             if convo_row is None:
                 raise HTTPException(status_code=404, detail="Conversation not found.")
-            convo_row.name = safe_message[:48]
+            if convo_row.name in {"", "New chat", "New conversation"}:
+                convo_row.name = _derive_conversation_title(safe_message)
             convo_row.updated_at = datetime.now(timezone.utc).isoformat()
             db.add(
                 ChatMessage(

@@ -9,12 +9,16 @@ import Overview from "./Overview";
 import GitHubSetup from "./GitHubSetup";
 import Aurora from "./Aurora";
 import BranchedMenu from "./components/BranchedMenu";
-import GlideSelect from "./components/GlideSelect";
 import LatticeLoader, { type LatticeStatusKind } from "./components/LatticeLoader";
 import AuthLoadingScreen from "./components/AuthLoadingScreen";
 import EngineeringMessageRenderer, {
   EngineeringEvidencePanel,
 } from "./components/EngineeringMessageRenderer";
+import MentionDeck, { type MentionItem } from "./components/MentionDeck";
+import SourceStack, { type SourceStackCitation } from "./components/SourceStack";
+import ThoughtLine from "./components/ThoughtLine";
+import VoicePill from "./components/VoicePill";
+import { AvatarGroup } from "./transitions/motion";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryClient, queryTimes } from "./queryClient";
@@ -31,10 +35,13 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Paperclip,
+  Pencil,
   Plus,
   Search,
   ThumbsDown,
   ThumbsUp,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 
@@ -161,10 +168,20 @@ function publicErrorMessage(detail: unknown, fallback: string): string {
   return text;
 }
 
+function deriveConversationTitle(text: string, maxLen = 48): string {
+  const cleaned = text.trim().replace(/\s+/g, " ");
+  if (!cleaned) return "New chat";
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen - 1);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const base = lastSpace >= 12 ? sliced.slice(0, lastSpace).trim() : sliced.trim();
+  return `${base}…`;
+}
+
 const starterPrompts = [
-  { icon: FileText, title: "Ask about uploaded files", text: "What are the key points in the documents I uploaded?" },
-  { icon: MessageSquare, title: "Explore a question", text: "Explain this topic and include useful sources." },
-  { icon: Search, title: "Search the web", text: "Look up the latest information about a topic." },
+  { icon: FolderKanban, title: "Project & repo status", text: "Summarize current tasks, blockers, and recent repository activity." },
+  { icon: MessageSquare, title: "Investigate codebase", text: "Trace how authentication and database sessions work in this repository." },
+  { icon: FileText, title: "Analyze uploaded docs", text: "Extract key decisions, risks, and action items from the uploaded documents." },
 ];
 
 function BrandLogo({ size = 20 }: { size?: number }) {
@@ -343,6 +360,11 @@ function App() {
 
   const [error, setError] = useState("");
   const [liveAgentStatus, setLiveAgentStatus] = useState<LiveAgentStatus | null>(null);
+  const [liveThinkingSteps, setLiveThinkingSteps] = useState<string[]>([]);
+  const [selectedMentions, setSelectedMentions] = useState<string[]>([]);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [voiceReadAloud, setVoiceReadAloud] = useState(false);
+  const speechRecognitionRef = useRef<{ stop: () => void } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRegisterMode, setIsRegisterMode] = useState(false);
   const [authTransition, setAuthTransition] = useState<AuthTransitionState>({ phase: "idle" });
@@ -353,6 +375,9 @@ function App() {
   const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDoc[]>([]);
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [sidebarSearch, setSidebarSearch] = useState("");
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -365,9 +390,63 @@ function App() {
   const isNearBottomRef = useRef(true);
   const olderHistoryInFlightRef = useRef(false);
 
+  const toggleVoiceInput = () => {
+    if (isListeningVoice) {
+      speechRecognitionRef.current?.stop();
+      setIsListeningVoice(false);
+      return;
+    }
+    const SpeechRecognitionCtor =
+      (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+    if (!SpeechRecognitionCtor) {
+      setError("Voice transcription is not supported in this browser. You can type your message directly.");
+      return;
+    }
+    try {
+      const recognition = new SpeechRecognitionCtor() as {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      recognition.lang = "en-US";
+      recognition.interimResults = true;
+      recognition.onresult = (event) => {
+        const transcript = Array.from(event.results)
+          .map((res) => res[0]?.transcript ?? "")
+          .join(" ")
+          .trim();
+        if (transcript) setInput(transcript);
+      };
+      recognition.onerror = (event) => {
+        setIsListeningVoice(false);
+        setError(
+          event.error === "not-allowed"
+            ? "Microphone permission was denied. Please allow microphone access or type your message."
+            : "Voice transcription failed. You can edit or type your message below.",
+        );
+      };
+      recognition.onend = () => {
+        setIsListeningVoice(false);
+      };
+      speechRecognitionRef.current = recognition;
+      setError("");
+      setIsListeningVoice(true);
+      recognition.start();
+    } catch {
+      setIsListeningVoice(false);
+      setError("Unable to start microphone transcription. Please type your message.");
+    }
+  };
+
   useEffect(() => {
     return () => {
       streamAbortRef.current?.abort();
+      speechRecognitionRef.current?.stop();
     };
   }, []);
 
@@ -969,6 +1048,40 @@ function App() {
     setOpenMenuId(null);
   }
 
+  async function renameConversation(conversation: Conversation, nextName: string) {
+    const trimmedName = nextName.trim().replace(/\s+/g, " ");
+    if (!trimmedName) {
+      setRenamingThreadId(null);
+      return;
+    }
+    try {
+      const response = await authenticatedFetch(`/api/conversations/${conversation.thread_id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmedName }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(publicErrorMessage(data.detail, "Unable to rename this conversation."));
+      }
+      updateConversations((current) =>
+        current.map((item) =>
+          item.thread_id === conversation.thread_id
+            ? { ...item, name: typeof data.name === "string" ? data.name : trimmedName, updated_at: data.updated_at ?? item.updated_at }
+            : item,
+        ),
+      );
+      setRenamingThreadId(null);
+      setOpenMenuId(null);
+    } catch (renameError) {
+      setError(
+        renameError instanceof Error
+          ? renameError.message
+          : "Unable to rename this conversation. Please retry.",
+      );
+    }
+  }
+
   async function removeConversation(conversation: Conversation) {
     if (submitInFlightRef.current || uploadInFlightRef.current || olderHistoryInFlightRef.current) return;
     if (!window.confirm(`Delete "${conversation.name}"? This cannot be undone.`)) return;
@@ -1225,6 +1338,7 @@ function App() {
         detail: "Understanding your request...",
         statusKind: "thinking",
       });
+      setLiveThinkingSteps(["Understanding your request..."]);
       const userMessage: ChatMessage = { role: "user", content: trimmed };
       const placeholderAssistant: ChatMessage = {
         role: "assistant",
@@ -1309,6 +1423,7 @@ function App() {
               modelDisplayName: current?.modelDisplayName,
               statusKind: current?.statusKind ?? "thinking",
             }));
+            setLiveThinkingSteps((prev) => (prev.includes(messageText) ? prev : [...prev, messageText]));
           }
         } else if (eventName === "model_attempt") {
           const displayName =
@@ -1318,12 +1433,14 @@ function App() {
                 ? payload.model
                 : undefined;
           if (displayName) {
+            const stepLabel = `Trying ${displayName}...`;
             setLiveAgentStatus({
               stage: "model_attempt",
-              detail: `Trying ${displayName}...`,
+              detail: stepLabel,
               modelDisplayName: displayName,
               statusKind: "attempt",
             });
+            setLiveThinkingSteps((prev) => (prev.includes(stepLabel) ? prev : [...prev, stepLabel]));
           }
         } else if (eventName === "model_fallback") {
           const nextName =
@@ -1344,6 +1461,7 @@ function App() {
             modelDisplayName: nextName,
             statusKind: "fallback",
           });
+          setLiveThinkingSteps((prev) => (prev.includes(fallbackMsg) ? prev : [...prev, fallbackMsg]));
         } else if (eventName === "model_selected") {
           const displayName =
             typeof payload.display_name === "string"
@@ -1352,12 +1470,14 @@ function App() {
                 ? payload.actual_model
                 : undefined;
           if (displayName) {
+            const stepLabel = `Generating with ${displayName}...`;
             setLiveAgentStatus({
               stage: "generating",
               detail: `Generating your response with ${displayName}...`,
               modelDisplayName: displayName,
               statusKind: "generating",
             });
+            setLiveThinkingSteps((prev) => (prev.includes(stepLabel) ? prev : [...prev, stepLabel]));
           }
         } else if (eventName === "delta") {
           const deltaText = typeof payload.text === "string" ? payload.text : "";
@@ -1406,7 +1526,15 @@ function App() {
         throw new Error("The response stream ended unexpectedly. Please try again.");
       }
 
-      const confirmedAssistant = finalAssistantMessage;
+      const confirmedAssistant: ChatMessage = finalAssistantMessage;
+      if (voiceReadAloud && confirmedAssistant.content && typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(confirmedAssistant.content.slice(0, 1200)));
+        } catch {
+          // Ignore speech synthesis failures
+        }
+      }
       setMessages((current) => {
         if (!current.length) return [userMessage, confirmedAssistant];
         const next = [...current];
@@ -1422,7 +1550,16 @@ function App() {
       updateConversations((current) =>
         current.map((conversation) =>
           conversation.thread_id === activeThread
-            ? { ...conversation, name: trimmed.slice(0, 48), updated_at: new Date().toISOString() }
+            ? {
+              ...conversation,
+              name:
+                !conversation.name ||
+                  conversation.name === "New chat" ||
+                  conversation.name === "New conversation"
+                  ? deriveConversationTitle(trimmed)
+                  : conversation.name,
+              updated_at: new Date().toISOString(),
+            }
             : conversation,
         ),
       );
@@ -1619,7 +1756,12 @@ function App() {
           </button>
           <div className="sidebar-search">
             <Search size={16} />
-            <input placeholder="Search chats" />
+            <input
+              value={sidebarSearch}
+              onChange={(event) => setSidebarSearch(event.target.value)}
+              placeholder="Search chats"
+              aria-label="Search chats"
+            />
           </div>
         </div>
 
@@ -1627,31 +1769,64 @@ function App() {
           <div className="history-heading">Conversations <MoreHorizontal size={17} /></div>
           <nav className="history-list">
             {conversations.length === 0 && <p className="empty-history">Your recent conversations will appear here.</p>}
-            {conversations.map((conversation) => (
-              <div key={conversation.thread_id} className={`history-item ${conversation.thread_id === threadId ? "active" : ""}`}>
-                <button className="history-select" onClick={() => selectConversation(conversation.thread_id)} disabled={loading || uploadingFiles}>
-                  <MessageSquare size={15} /><span>{conversation.name}</span>
-                </button>
-                <button
-                  className="history-menu-button"
-                  disabled={loading || uploadingFiles}
-                  aria-label={`Actions for ${conversation.name}`}
-                  aria-expanded={openMenuId === conversation.thread_id}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setOpenMenuId((current) => current === conversation.thread_id ? null : conversation.thread_id);
-                  }}
-                >
-                  <MoreHorizontal size={17} />
-                </button>
-                {openMenuId === conversation.thread_id && (
-                  <div className="history-menu">
-                    <button onClick={() => shareConversation(conversation)}><Copy size={14} /> Share</button>
-                    <button className="danger" onClick={() => removeConversation(conversation)}><X size={14} /> Delete</button>
-                  </div>
-                )}
-              </div>
-            ))}
+            {conversations
+              .filter((c) => !sidebarSearch.trim() || c.name.toLowerCase().includes(sidebarSearch.trim().toLowerCase()))
+              .map((conversation) => (
+                <div key={conversation.thread_id} className={`history-item ${conversation.thread_id === threadId ? "active" : ""}`}>
+                  {renamingThreadId === conversation.thread_id ? (
+                    <form
+                      className="history-rename-form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void renameConversation(conversation, renameDraft);
+                      }}
+                    >
+                      <input
+                        className="history-rename-input"
+                        value={renameDraft}
+                        onChange={(event) => setRenameDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") setRenamingThreadId(null);
+                        }}
+                        autoFocus
+                        maxLength={80}
+                        aria-label={`Rename ${conversation.name}`}
+                      />
+                    </form>
+                  ) : (
+                    <button className="history-select" onClick={() => selectConversation(conversation.thread_id)} disabled={loading || uploadingFiles}>
+                      <MessageSquare size={15} /><span>{conversation.name}</span>
+                    </button>
+                  )}
+                  <button
+                    className="history-menu-button"
+                    disabled={loading || uploadingFiles}
+                    aria-label={`Actions for ${conversation.name}`}
+                    aria-expanded={openMenuId === conversation.thread_id}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setOpenMenuId((current) => current === conversation.thread_id ? null : conversation.thread_id);
+                    }}
+                  >
+                    <MoreHorizontal size={17} />
+                  </button>
+                  {openMenuId === conversation.thread_id && (
+                    <div className="history-menu">
+                      <button
+                        onClick={() => {
+                          setRenamingThreadId(conversation.thread_id);
+                          setRenameDraft(conversation.name);
+                          setOpenMenuId(null);
+                        }}
+                      >
+                        <Pencil size={14} /> Rename
+                      </button>
+                      <button onClick={() => shareConversation(conversation)}><Copy size={14} /> Share</button>
+                      <button className="danger" onClick={() => removeConversation(conversation)}><X size={14} /> Delete</button>
+                    </div>
+                  )}
+                </div>
+              ))}
           </nav>
 
           {uploadedDocuments.length > 0 && (
@@ -1731,114 +1906,27 @@ function App() {
         </header>
 
         <section className={`chat-stage ${messages.length ? "chat-stage--active" : ""}`}>
-          <div className="assistant-context-bar">
-            <div className="assistant-current-context">
-              <span>Current chat</span>
-              <strong>{currentContextLabel}</strong>
-            </div>
-            <div className="assistant-next-context">
-              <span className="assistant-context-label">New chat context</span>
-              <GlideSelect
-                className="assistant-scope-select"
-                ariaLabel="New chat project context"
-                disabled={loading || uploadingFiles}
-                value={nextChatProjectId === null ? "personal" : String(nextChatProjectId)}
-                options={[
-                  { value: "personal", label: "Personal context" },
-                  ...(assistantProjectsQuery.data ?? []).map((project) => ({
-                    value: String(project.id),
-                    label: project.name,
-                  })),
-                ]}
-                onChange={(value) => {
-                  if (submitInFlightRef.current || uploadInFlightRef.current) return;
-                  const nextProject = value === "personal" ? null : Number(value);
-                  const hadPendingFiles = pendingFiles.length > 0;
-                  setNextChatProjectId(nextProject);
-                  setNextChatRepositoryId(null);
-                  if (threadId !== null) {
-                    setThreadId(null);
-                    setMessages([]);
-                    setUploadedDocuments([]);
-                    setPendingFiles([]);
-                    setError(
-                      hadPendingFiles
-                        ? "Switched to a new chat for the selected scope. Pending attachments were cleared; your draft message was kept."
-                        : "",
-                    );
-                  }
-                }}
-                size="sm"
-                menuWidth={240}
-                placeholder="Personal"
-              />
-              {nextChatProjectId !== null && (
-                <GlideSelect
-                  className="assistant-scope-select"
-                  ariaLabel="Repository for new chats"
-                  disabled={loading || uploadingFiles || assistantRepositoriesQuery.isLoading}
-                  value={nextChatRepositoryId === null ? "project-only" : String(nextChatRepositoryId)}
-                  options={[
-                    {
-                      value: "project-only",
-                      label:
-                        !assistantRepositoriesQuery.isLoading &&
-                          (assistantRepositoriesQuery.data ?? []).length === 0
-                          ? "Project only (no linked repos)"
-                          : "Project only",
-                    },
-                    ...(assistantRepositoriesQuery.data ?? []).map((repository) => ({
-                      value: String(repository.id),
-                      label: `Project + Repository: ${repository.repository_full_name}`,
-                    })),
-                  ]}
-                  onChange={(value) => {
-                    if (submitInFlightRef.current || uploadInFlightRef.current) return;
-                    const hadPendingFiles = pendingFiles.length > 0;
-                    setNextChatRepositoryId(value === "project-only" ? null : Number(value));
-                    if (threadId !== null) {
-                      setThreadId(null);
-                      setMessages([]);
-                      setUploadedDocuments([]);
-                      setPendingFiles([]);
-                      setError(
-                        hadPendingFiles
-                          ? "Switched to a new chat for the selected scope. Pending attachments were cleared; your draft message was kept."
-                          : "",
-                      );
-                    }
-                  }}
-                  size="sm"
-                  menuWidth={280}
-                  placeholder="Project only"
-                />
+          {(assistantProjectsQuery.error || assistantRepositoriesQuery.error) && (
+            <div className="assistant-context-errors">
+              {assistantProjectsQuery.error && (
+                <span className="assistant-context-error" role="status">
+                  {getErrorMessage(assistantProjectsQuery.error, "Unable to load projects.")}
+                </span>
               )}
-              <small>
-                {nextChatProjectId === null
-                  ? "Personal documents & memory."
-                  : nextChatRepositoryId === null
-                    ? "Project tasks, notes & documents."
-                    : "Project + linked GitHub repository."}
-              </small>
+              {assistantRepositoriesQuery.error && (
+                <span className="assistant-context-error" role="status">
+                  {getErrorMessage(assistantRepositoriesQuery.error, "Unable to load repositories.")}
+                </span>
+              )}
             </div>
-            {assistantProjectsQuery.error && (
-              <span className="assistant-context-error" role="status">
-                {getErrorMessage(assistantProjectsQuery.error, "Unable to load projects.")}
-              </span>
-            )}
-            {assistantRepositoriesQuery.error && (
-              <span className="assistant-context-error" role="status">
-                {getErrorMessage(assistantRepositoriesQuery.error, "Unable to load repositories.")}
-              </span>
-            )}
-          </div>
+          )}
           {messages.length === 0 ? (
             <div className="welcome">
               <div className="welcome-orb"><BrandLogo size={24} /></div>
-              <p className="welcome-eyebrow">Pagetrail assistant</p>
-              <h1>Start with a question or file.</h1>
-              <p>Ask about documents uploaded to a conversation. Web search may be available depending on workspace configuration.</p>
-              <p className="welcome-attachment-hint"><Paperclip size={14} aria-hidden="true" /> Add a PDF, DOCX, TXT, or Markdown file from the composer below.</p>
+              <p className="welcome-eyebrow">Pagetrail Ops Agent</p>
+              <h1>Coordinate engineering work with evidence.</h1>
+              <p>Inspect linked repositories, trace project tasks and dependencies, or analyze uploaded specifications and meeting notes.</p>
+              <p className="welcome-attachment-hint"><Paperclip size={14} aria-hidden="true" /> Attach PDF, DOCX, TXT, or Markdown files—or @mention agents and docs below.</p>
               <div className="prompt-grid">
                 {starterPrompts.map(({ icon: Icon, title, text }) => (
                   <button key={title} className="prompt-card" onClick={() => setInput(text)}>
@@ -1878,17 +1966,24 @@ function App() {
                   key={`${message.role}-${message.id ?? index}`}
                   message={message}
                   liveStatus={index === messages.length - 1 ? liveAgentStatus : null}
+                  liveSteps={index === messages.length - 1 ? liveThinkingSteps : undefined}
                 />
               ))}
               {loading && !messages[messages.length - 1]?.metadata?.streaming && (
                 <div className="message-row assistant">
                   <div className="assistant-avatar"><BrandLogo size={15} /></div>
-                  <LatticeLoader
-                    label="Pagetrail is thinking"
-                    detail={liveAgentStatus?.detail}
-                    modelBadge={liveAgentStatus?.modelDisplayName}
-                    statusKind={liveAgentStatus?.statusKind}
-                  />
+                  <div className="message-content">
+                    <ThoughtLine
+                      working={true}
+                      steps={liveThinkingSteps}
+                      label="Pagetrail is thinking"
+                      glyphColor="#f07836"
+                      fontSize={13.5}
+                      collapsible
+                      collapseOnSettle
+                      showTimer
+                    />
+                  </div>
                 </div>
               )}
               <div ref={bottomRef} />
@@ -1996,6 +2091,84 @@ function App() {
           )}
 
           <form className="composer-wrap" onSubmit={submitMessage}>
+            <div className="composer-mentions">
+              <div className="composer-context-meta">
+                <span>{currentContextLabel}</span>
+              </div>
+              <MentionDeck
+                items={[
+                  { id: "ctx-personal", name: "Context: Personal", type: "person", color: "#9b95a6" },
+                  ...(assistantProjectsQuery.data ?? []).map((project): MentionItem => ({
+                    id: `ctx-project-${project.id}`,
+                    name: `Project: ${project.name}`,
+                    type: "person",
+                    color: "#f07836",
+                  })),
+                  ...(nextChatProjectId !== null
+                    ? (assistantRepositoriesQuery.data ?? []).map((repo): MentionItem => ({
+                      id: `ctx-repo-${repo.id}`,
+                      name: `Repo: ${repo.repository_full_name}`,
+                      type: "person",
+                      color: "#f5a572",
+                    }))
+                    : []),
+                  { id: "agent-repo", name: "Repository analyst", type: "agent", color: "#f07836" },
+                  { id: "agent-ci", name: "CI investigator", type: "agent", color: "#f59e6c" },
+                  ...(Array.isArray(uploadedDocuments) ? uploadedDocuments : []).map((doc): MentionItem => ({
+                    id: `doc-${doc.filename}`,
+                    name: doc.filename,
+                    type: "document",
+                    color: "#f5a572",
+                  })),
+                ]}
+                value={[
+                  nextChatRepositoryId !== null
+                    ? `ctx-repo-${nextChatRepositoryId}`
+                    : nextChatProjectId !== null
+                      ? `ctx-project-${nextChatProjectId}`
+                      : "ctx-personal",
+                  ...selectedMentions.filter((id) => !id.startsWith("ctx-")),
+                ]}
+                onChange={(ids) => {
+                  const ctxIds = ids.filter((id) => id.startsWith("ctx-"));
+                  const nonCtxIds = ids.filter((id) => !id.startsWith("ctx-"));
+                  setSelectedMentions(nonCtxIds);
+
+                  if (submitInFlightRef.current || uploadInFlightRef.current) return;
+                  const latestCtx = ctxIds[ctxIds.length - 1] ?? "ctx-personal";
+                  const switchScope = (proj: number | null, repo: number | null) => {
+                    const changed = proj !== nextChatProjectId || repo !== nextChatRepositoryId;
+                    setNextChatProjectId(proj);
+                    setNextChatRepositoryId(repo);
+                    if (changed && threadId !== null) {
+                      const hadPendingFiles = pendingFiles.length > 0;
+                      setThreadId(null);
+                      setMessages([]);
+                      setUploadedDocuments([]);
+                      setPendingFiles([]);
+                      setError(
+                        hadPendingFiles
+                          ? "Switched to a new chat for the selected scope. Pending attachments were cleared; your draft message was kept."
+                          : "",
+                      );
+                    }
+                  };
+
+                  if (latestCtx === "ctx-personal") {
+                    switchScope(null, null);
+                  } else if (latestCtx.startsWith("ctx-project-")) {
+                    switchScope(Number(latestCtx.replace("ctx-project-", "")), null);
+                  } else if (latestCtx.startsWith("ctx-repo-")) {
+                    switchScope(nextChatProjectId, Number(latestCtx.replace("ctx-repo-", "")));
+                  }
+                }}
+                placeholder="Switch context, @mention agent, or attach doc"
+                ariaLabel="Switch chat context or mention agents and documents"
+                side="top"
+                width="100%"
+                radius={12}
+              />
+            </div>
             <div className="composer">
               <input
                 ref={fileRef}
@@ -2027,9 +2200,34 @@ function App() {
                     void submitMessage();
                   }
                 }}
-                placeholder="Ask your documents or search the web..."
-                aria-label="Ask your documents or search the web"
+                placeholder="Ask Pagetrail Ops Agent about your project, repo, or files..."
+                aria-label="Ask Pagetrail Ops Agent about your project, repo, or files"
               />
+              <VoicePill
+                mode="toggle"
+                reactive="mic"
+                size={30}
+                accentColor="var(--app-accent, #f07836)"
+                iconColor="var(--app-text-secondary, #d4d4d8)"
+                background="var(--app-surface-elevated, #1c1c1e)"
+                disabled={loading || uploadingFiles}
+                ariaLabel={isListeningVoice ? "Stop voice input" : "Start voice input"}
+                onStart={() => {
+                  if (!isListeningVoice) toggleVoiceInput();
+                }}
+                onStop={() => {
+                  if (isListeningVoice) toggleVoiceInput();
+                }}
+              />
+              <button
+                type="button"
+                className="composer-button"
+                onClick={() => setVoiceReadAloud((prev) => !prev)}
+                aria-label={voiceReadAloud ? "Disable voice read-aloud" : "Enable voice read-aloud"}
+                title={voiceReadAloud ? "Voice read-aloud on" : "Voice read-aloud off"}
+              >
+                {voiceReadAloud ? <Volume2 size={18} /> : <VolumeX size={18} />}
+              </button>
               <button
                 type="submit"
                 className={`send-button ${input.trim() ? "send-button--ready" : ""}`}
@@ -2039,7 +2237,7 @@ function App() {
                 <ArrowUp size={17} />
               </button>
             </div>
-            <p className="composer-note">Pagetrail can search your files and the web. Check important information.</p>
+            <p className="composer-note">Pagetrail Ops Agent grounds answers in authorized project records, repository evidence, and uploaded files.</p>
           </form>
         </section>
       </main>
@@ -2050,9 +2248,11 @@ function App() {
 function Message({
   message,
   liveStatus,
+  liveSteps,
 }: {
   message: ChatMessage;
   liveStatus?: LiveAgentStatus | null;
+  liveSteps?: string[];
 }) {
   const isUser = message.role === "user";
   const modelLabel = message.metadata?.model_display_name || message.metadata?.model_used;
@@ -2095,53 +2295,57 @@ function Message({
         {isUser ? (
           <div className="message-text">{message.content}</div>
         ) : message.metadata?.streaming && !message.content ? (
-          <LatticeLoader
-            label="Pagetrail is thinking"
-            detail={liveStatus?.detail || "Preparing response..."}
-            modelBadge={liveStatus?.modelDisplayName}
-            statusKind={liveStatus?.statusKind ?? "thinking"}
-          />
+          <div className="message-thinking-stack">
+            <ThoughtLine
+              working={true}
+              steps={liveSteps && liveSteps.length ? liveSteps : ["Preparing response..."]}
+              label="Pagetrail is thinking"
+              glyphColor="#f07836"
+              fontSize={13.5}
+              collapsible
+              collapseOnSettle
+              showTimer
+            />
+            <LatticeLoader
+              label="Pagetrail is thinking"
+              detail={liveStatus?.detail || "Preparing response..."}
+              modelBadge={liveStatus?.modelDisplayName}
+              statusKind={liveStatus?.statusKind ?? "thinking"}
+            />
+          </div>
         ) : (
           <EngineeringMessageRenderer content={message.content} metadata={message.metadata} />
         )}
-        {!isUser && (workflowLabel || sources.length > 0 || modelLabel) && (
-          <div className="assistant-evidence">
+        {!isUser && (workflowLabel || modelLabel) && (
+          <AvatarGroup className="assistant-evidence" ariaLabel="Response metadata">
             {workflowLabel && (
-              <span className="assistant-workflow-label">Read-only · {workflowLabel}</span>
+              <span className="assistant-workflow-label t-avatar">Read-only · {workflowLabel}</span>
             )}
             {modelLabel && (
               <span
-                className="assistant-workflow-label"
+                className="assistant-workflow-label t-avatar"
                 title={`Policy: ${message.metadata?.policy_name || "pagetrail_default_v1"}${message.metadata?.provider_used ? ` (${message.metadata.provider_used}:${message.metadata?.model_used || modelLabel})` : ""}`}
               >
                 {message.metadata?.fallback_used ? `Fallback · ${modelLabel}` : modelLabel}
               </span>
             )}
-            {sources.map((source) => {
-              const displayLabel = source.commit_sha
-                ? `${source.label} (${source.commit_sha.slice(0, 7)})`
-                : source.label;
-              if (source.safeHref) {
-                return (
-                  <a
-                    key={`${source.type || "src"}-${source.label}-${source.safeHref}`}
-                    href={source.safeHref}
-                    target={source.isExternal ? "_blank" : undefined}
-                    rel={source.isExternal ? "noreferrer" : undefined}
-                  >
-                    {displayLabel}
-                  </a>
-                );
-              }
-              return (
-                <span
-                  key={`${source.type || "src"}-${source.label}-${source.source_id || ""}`}
-                  className="assistant-workflow-label"
-                >
-                  {displayLabel}
-                </span>
-              );
-            })}
+          </AvatarGroup>
+        )}
+        {!isUser && sources.length > 0 && (
+          <div className="assistant-source-stack-wrap">
+            <SourceStack
+              label="Sources"
+              width={340}
+              sources={sources.map((source): SourceStackCitation => ({
+                publisher: source.type || "Source",
+                title: source.commit_sha
+                  ? `${source.label} (${source.commit_sha.slice(0, 7)})`
+                  : source.label,
+                href: source.safeHref ?? undefined,
+                excerpt: source.source_id ? `ID: ${source.source_id}` : undefined,
+                color: "#d95b1e",
+              }))}
+            />
           </div>
         )}
         {!isUser && (message.metadata?.sources?.length ?? 0) > 0 && (

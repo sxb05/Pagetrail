@@ -122,7 +122,9 @@ describe("Live model status and automatic model routing UI", () => {
       "Auto · Pagetrail Routing",
     );
 
-    const textarea = screen.getByPlaceholderText("Ask your documents or search the web...");
+    const textarea = screen.getByPlaceholderText(
+      "Ask Pagetrail Ops Agent about your project, repo, or files...",
+    );
     fireEvent.change(textarea, { target: { value: "Explain session management" } });
     fireEvent.submit(textarea.closest("form")!);
 

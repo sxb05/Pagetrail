@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, ExternalLink, FileCode2, AlertTriangle } from "lucide-react";
 import "./EngineeringMessageRenderer.css";
 
@@ -275,9 +275,14 @@ function CodeBlock({
 const EPISTEMIC_PREFIX_RE =
   /^(?:\*\*)?(Verified(?: implementation)?|Observed(?: runtime behavior)?|Inference|Recommendation)(?:\*\*)?:\s*(.*)$/i;
 
-function renderEpistemicPrefix(text: string, keyPrefix: string, sources: EngineeringSource[]): ReactNode {
+function renderEpistemicPrefix(
+  text: string,
+  keyPrefix: string,
+  sources: EngineeringSource[],
+  streaming = false,
+): ReactNode {
   const match = text.match(EPISTEMIC_PREFIX_RE);
-  if (!match) return renderInline(text, keyPrefix, sources);
+  if (!match) return renderInline(text, keyPrefix, sources, streaming);
   const rawTag = match[1].toLowerCase();
   const rest = match[2];
   const kind = rawTag.startsWith("verified")
@@ -299,8 +304,33 @@ function renderEpistemicPrefix(text: string, keyPrefix: string, sources: Enginee
   return (
     <>
       <span className={`emr-epistemic-badge emr-epistemic-badge--${kind}`}>{label}</span>{" "}
-      {renderInline(rest, `${keyPrefix}-ep`, sources)}
+      {renderInline(rest, `${keyPrefix}-ep`, sources, streaming)}
     </>
+  );
+}
+
+function StreamingWord({ word }: { word: string }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => setVisible(true));
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+  return <span className={`t-stream-w${visible ? " is-in" : ""}`}>{word}</span>;
+}
+
+function renderStreamAwareText(
+  text: string,
+  keyPrefix: string,
+  streaming?: boolean,
+): ReactNode {
+  if (!streaming) return text;
+  const parts = text.split(/(\s+)/);
+  return parts.map((part, idx) =>
+    part && !/^\s+$/.test(part) ? (
+      <StreamingWord key={`${keyPrefix}-sw-${idx}-${part.length}`} word={part} />
+    ) : (
+      part
+    ),
   );
 }
 
@@ -308,6 +338,7 @@ function renderInline(
   text: string,
   keyPrefix: string,
   sources: EngineeringSource[],
+  streaming = false,
 ): ReactNode[] {
   const nodes: ReactNode[] = [];
   const pattern =
@@ -318,7 +349,9 @@ function renderInline(
 
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > last) {
-      nodes.push(text.slice(last, match.index));
+      nodes.push(
+        renderStreamAwareText(text.slice(last, match.index), `${keyPrefix}-t-${index}`, streaming),
+      );
     }
     const token = match[0];
     if (token.startsWith("[")) {
@@ -382,7 +415,7 @@ function renderInline(
   }
 
   if (last < text.length) {
-    nodes.push(text.slice(last));
+    nodes.push(renderStreamAwareText(text.slice(last), `${keyPrefix}-tail`, streaming));
   }
   return nodes;
 }
@@ -398,6 +431,7 @@ function renderMarkdownSegment(
   segment: string,
   segIndex: number,
   sources: EngineeringSource[],
+  streaming = false,
 ): ReactNode[] {
   const lines = segment.split("\n");
   const elements: ReactNode[] = [];
@@ -559,8 +593,8 @@ function renderMarkdownSegment(
 
     const paragraphText = paraLines.join(" ");
     elements.push(
-      <p key={`p-${segIndex}-${i}`} className="emr-paragraph">
-        {renderEpistemicPrefix(paragraphText, `pi-${segIndex}-${i}`, sources)}
+      <p key={`p-${segIndex}-${i}`} className={`emr-paragraph${streaming ? " t-stream" : ""}`}>
+        {renderEpistemicPrefix(paragraphText, `pi-${segIndex}-${i}`, sources, streaming)}
       </p>,
     );
   }
@@ -686,7 +720,7 @@ export default function EngineeringMessageRenderer({
       );
       return;
     }
-    elements.push(...renderMarkdownSegment(block, index, sources));
+    elements.push(...renderMarkdownSegment(block, index, sources, Boolean(metadata?.streaming)));
   });
 
   return (
