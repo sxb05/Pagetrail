@@ -1,8 +1,19 @@
+import os
+import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi.testclient import TestClient
+os.environ.setdefault("JWT_SECRET_KEY", "test-only-jwt-secret-key-at-least-32-characters")
 
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api.routes.auth import get_db
+from app.db import session as db_session
+from app.db.base import Base
 from app.db.models import (
     AgentApproval,
     MeetingNote,
@@ -17,6 +28,42 @@ from app.db.models import (
 from app.db.session import SessionLocal
 from app.main import app
 from app.services.engineering_intent import classify_project_intent
+
+
+@pytest.fixture(autouse=True)
+def isolated_sqlite_db(monkeypatch):
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def override_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    monkeypatch.setattr(db_session, "SessionLocal", TestingSessionLocal)
+    monkeypatch.setattr(sys.modules[__name__], "SessionLocal", TestingSessionLocal)
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_db
+    try:
+        yield TestingSessionLocal
+    finally:
+        if previous_override is None:
+            app.dependency_overrides.pop(get_db, None)
+        else:
+            app.dependency_overrides[get_db] = previous_override
+        engine.dispose()
 
 
 def _register_and_login(client: TestClient, username: str) -> tuple[dict[str, str], int]:
