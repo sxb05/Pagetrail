@@ -259,6 +259,24 @@ def execute_planned_retrieval(
     return evidence, signatures
 
 
+def classify_project_intent(question: str) -> str:
+    """Task 03.4: Classify conversational project-coordination intents."""
+    lowered = (question or "").strip().lower()
+    if not lowered:
+        return "project_question"
+    if re.search(r"\b(propose|create\s+a?\s*task|update\s+task|assign\s+task|create\s+milestone|add\s+dependency|prepare\s+.*proposal)\b", lowered):
+        return "operation_proposal"
+    if re.search(r"\b(what\s+should\s+i\s+work\s+on|my\s+tasks?|my\s+work|my\s+deadlines?|my\s+pull\s+requests?|assigned\s+to\s+me)\b", lowered):
+        return "user_work"
+    if re.search(r"\b(meeting|decided|decision|action\s+items?|yesterday'?s\s+meeting|next\s+engineering\s+meeting)\b", lowered):
+        return "meeting_intelligence"
+    if re.search(r"\b(block(ing|ed|er)|waiting\s+on|dependenc(y|ies)|overdue)\b", lowered):
+        return "blocker_dependency"
+    if re.search(r"\b(project\s+report|status\s+report|summarize\s+the\s+current\s+project\s+status|project\s+status)\b", lowered):
+        return "project_report"
+    return "project_question"
+
+
 def serialize_retrieval_evidence(
     evidence: list[dict[str, Any]],
     max_chars: int = 120_000,

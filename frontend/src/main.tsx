@@ -8,6 +8,7 @@ import App from "./App";
 import { ThemeProvider } from "./ThemeContext";
 import { queryClient } from "./queryClient";
 import "./styles.css";
+import "./styles/transitions.css";
 
 
 

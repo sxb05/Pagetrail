@@ -17,6 +17,8 @@ import {
   Users,
 } from "lucide-react";
 import RepositoryHealth from "./agent-ops/RepositoryHealth";
+import ProjectIntelligencePanel from "./components/ProjectIntelligencePanel";
+import { AvatarGroup, SkeletonReveal } from "./transitions/motion";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryClient, queryTimes } from "./queryClient";
@@ -166,6 +168,7 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
     const params = new URLSearchParams(window.location.search);
     const requestedTab = params.get("tab");
     if (requestedTab === "integrations" || params.has("github")) return "integrations";
+    if (requestedTab === "intelligence") return "intelligence";
     return requestedTab === "agent-ops" ? "agent-ops" : "overview";
   });
   const [search, setSearch] = useState("");
@@ -330,7 +333,7 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
               <button className="operations-primary" onClick={() => setShowCreateTask(true)}><Plus size={16} /> New task</button>
             </header>
             <nav className="project-tabs" aria-label="Project sections">
-              {["overview", "tasks", "milestones", "members", "knowledge", "integrations", "agent-ops"].map((tab) => (
+              {["overview", "intelligence", "tasks", "milestones", "members", "knowledge", "integrations", "agent-ops"].map((tab) => (
                 <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
                   {tab === "agent-ops" ? "Agent Ops" : tab[0].toUpperCase() + tab.slice(1)}
                 </button>
@@ -401,6 +404,13 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
                 sessionId={sessionId}
                 authenticatedFetch={authenticatedFetch}
                 onOpenIntegrations={() => setActiveTab("integrations")}
+              />
+            )}
+            {activeTab === "intelligence" && (
+              <ProjectIntelligencePanel
+                projectId={project.id}
+                authenticatedFetch={authenticatedFetch}
+                navigate={navigate}
               />
             )}
           </div>
@@ -519,20 +529,45 @@ function Members({
   return (
     <section className="operations-panel">
       <h2>Members</h2>
-      {membersQuery.isPending ? (
-        <p className="operations-empty">Loading project members…</p>
-      ) : membersQuery.error ? (
-        <p className="operations-error" role="alert">
-          {getErrorMessage(membersQuery.error, "Unable to load project members.")}
-          <button type="button" onClick={() => void membersQuery.refetch()}>Retry</button>
-        </p>
-      ) : members.length === 0 ? (
-        <p className="operations-empty">No project members found.</p>
-      ) : members.map((member) => (
-        <div className="task-row" key={member.id}>
-          <span>User {member.user_id}</span><span className="status">{member.role}</span>
+      <SkeletonReveal
+        loading={membersQuery.isPending}
+        skeleton={
+          <div>
+            <div className="t-skel-bar t-skel-bar--short" />
+            <div className="t-skel-bar t-skel-bar--med" />
+          </div>
+        }
+      >
+        <div>
+          {membersQuery.error ? (
+            <p className="operations-error" role="alert">
+              {getErrorMessage(membersQuery.error, "Unable to load project members.")}
+              <button type="button" onClick={() => void membersQuery.refetch()}>Retry</button>
+            </p>
+          ) : members.length === 0 ? (
+            <p className="operations-empty">No project members found.</p>
+          ) : (
+            <>
+              <AvatarGroup className="project-member-avatars" ariaLabel="Project member avatars">
+                {members.map((member) => (
+                  <span
+                    key={`avatar-${member.id}`}
+                    className="avatar small t-avatar"
+                    title={`User ${member.user_id} (${member.role})`}
+                  >
+                    U{member.user_id}
+                  </span>
+                ))}
+              </AvatarGroup>
+              {members.map((member) => (
+                <div className="task-row" key={member.id}>
+                  <span>User {member.user_id}</span><span className="status">{member.role}</span>
+                </div>
+              ))}
+            </>
+          )}
         </div>
-      ))}
+      </SkeletonReveal>
     </section>
   );
 }

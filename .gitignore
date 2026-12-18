@@ -21,3 +21,6 @@ chroma_db
 g_Oauth.json
 AGENTS.md
 .env.example
+
+
+/frontend/src/transitions/*.md

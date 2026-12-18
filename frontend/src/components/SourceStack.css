@@ -1,0 +1,192 @@
+.source-stack {
+  --ss-inner: max(4px, calc(var(--ss-radius) - 6px));
+  --ss-muted: color-mix(in srgb, var(--ss-ink) 68%, transparent);
+  display: flex;
+  justify-content: flex-start;
+  container-type: inline-size;
+  max-width: 100%;
+  font-family: inherit;
+  font-size: 13px;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  color: var(--ss-ink);
+}
+.source-stack__panel {
+  max-width: 100%;
+  background: var(--ss-bg);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+  padding: 5px;
+  box-sizing: border-box;
+}
+.source-stack__bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: calc(var(--ss-size) + 8px);
+}
+.source-stack__tap {
+  box-sizing: border-box;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  background: transparent;
+  color: inherit;
+}
+.source-stack__tap:focus-visible {
+  outline: 2px solid color-mix(in srgb, currentColor 40%, transparent);
+  outline-offset: 1px;
+}
+.source-stack__toggle {
+  position: absolute;
+  inset: 0;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 540;
+  letter-spacing: -0.015em;
+  gap: 4px;
+  padding-right: 2px;
+  border-radius: var(--ss-inner);
+}
+.source-stack__label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-stack__collapse {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--ss-muted);
+}
+.source-stack__collapse:hover {
+  background: color-mix(in srgb, var(--ss-ink) 7%, transparent);
+}
+.source-stack__mark {
+  justify-content: center;
+  position: absolute;
+  left: 5px;
+  width: var(--ss-size);
+  height: var(--ss-size);
+  border-radius: 50%;
+}
+.source-stack__icon {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ss-bg);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 620;
+  overflow: hidden;
+}
+.source-stack__active {
+  position: absolute;
+  bottom: -5px;
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ss-ink);
+}
+.source-stack__navigation {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  right: 34px;
+  gap: 2px;
+}
+.source-stack__arrow {
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.source-stack__arrow:hover {
+  background: color-mix(in srgb, var(--ss-ink) 7%, transparent);
+}
+.source-stack__clip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+.source-stack__body {
+  overflow: hidden;
+  min-height: 0;
+}
+.source-stack__page {
+  box-sizing: border-box;
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  margin-top: 6px;
+  width: calc(100cqw - 10px);
+  background: #100e14;
+  border-radius: var(--ss-inner);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.source-stack__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  border-radius: inherit;
+}
+.source-stack__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ss-muted);
+  font-weight: 500;
+  line-height: 17px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.source-stack__headline {
+  margin-top: 5px;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13.5px;
+  line-height: 19px;
+  font-weight: 570;
+  letter-spacing: -0.02em;
+}
+.source-stack__external {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 18px;
+}
+.source-stack__excerpt {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ss-muted);
+}
+.source-stack__slide {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 12px 13px 14px;
+}
+

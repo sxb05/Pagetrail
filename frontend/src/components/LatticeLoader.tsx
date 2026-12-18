@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import "./LatticeLoader.css";
 
 const orbit = [0, 1, 2, 7, null, 3, 6, 5, 4];
@@ -19,6 +20,38 @@ export default function LatticeLoader({
   statusKind = "thinking",
   className = "",
 }: LatticeLoaderProps) {
+  const [displayedDetail, setDisplayedDetail] = useState(detail ?? "");
+  const [swapPhase, setSwapPhase] = useState<"idle" | "exit" | "enter-start">("idle");
+  const detailRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const next = detail ?? "";
+    if (next === displayedDetail) return;
+    if (!displayedDetail) {
+      setDisplayedDetail(next);
+      return;
+    }
+
+    setSwapPhase("exit");
+    const exitTimer = window.setTimeout(() => {
+      setDisplayedDetail(next);
+      setSwapPhase("enter-start");
+      if (detailRef.current) {
+        void detailRef.current.offsetWidth;
+      }
+      window.requestAnimationFrame(() => setSwapPhase("idle"));
+    }, 150);
+
+    return () => window.clearTimeout(exitTimer);
+  }, [detail, displayedDetail]);
+
+  const textStateClass =
+    swapPhase === "exit"
+      ? " is-exit"
+      : swapPhase === "enter-start"
+        ? " is-enter-start"
+        : "";
+
   return (
     <div
       className={`pagetrail-lattice-loader pagetrail-lattice-loader--${statusKind}${className ? ` ${className}` : ""}`}
@@ -44,10 +77,19 @@ export default function LatticeLoader({
           </span>
         )}
       </div>
-      {detail && (
-        <div className="pagetrail-lattice-loader__detail" key={detail}>
-          {detail}
-        </div>
+      {(detail || displayedDetail) && (
+        <span className="pagetrail-lattice-loader__detail t-think">
+          <span className="t-think-sizer" aria-hidden="true">
+            {detail || displayedDetail}
+          </span>
+          <span
+            ref={detailRef}
+            className={`t-think-text${textStateClass}`}
+            data-text={displayedDetail || detail || ""}
+          >
+            {displayedDetail || detail}
+          </span>
+        </span>
       )}
     </div>
   );
