@@ -73,5 +73,15 @@ class Settings(BaseSettings):
     LLM_MODEL_DISCOVERY_ENABLED: bool = False
     LLM_MODEL_DISCOVERY_TTL_SECONDS: float = 300.0
 
+    # Hybrid Guardrails Architecture (local | remote | disabled)
+    PAGETRAIL_GUARDRAILS_MODE: str | None = None
+    PAGETRAIL_GUARDRAILS_PROVIDER: str = "cloudflare"
+    GUARDRAILS_SERVICE_URL: str | None = None
+    GUARDRAILS_SERVICE_TOKEN: str | None = None
+    GUARDRAILS_SERVICE_TIMEOUT_SECONDS: float = 10.0
+    CLOUDFLARE_GUARDRAIL_MODEL: str = "@cf/meta/llama-guard-3-8b"
+    CLOUDFLARE_PROMPT_GUARD_MODEL: str | None = None
+    CLOUDFLARE_DAILY_NEURON_LIMIT: float = 10000.0
+
 
 settings = Settings()
