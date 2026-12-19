@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import threading
 import uuid
 from typing import Any, Iterator, Sequence
 
@@ -240,15 +242,47 @@ class OpenAICompatibleChatModel(BaseChatModel):
                         yield ChatGenerationChunk(message=chunk)
 
 
-def create_provider_chat_model(
+_PROVIDER_MODEL_LOCK = threading.Lock()
+_PROVIDER_MODEL_CACHE: dict[tuple[Any, ...], BaseChatModel] = {}
+_PROVIDER_MODEL_INIT_COUNT = 0
+
+
+def get_gemini_afc_disable_config():
+    """Return a Google GenAI config object that disables SDK-level AFC."""
+    try:
+        from google.genai import types
+
+        return types.AutomaticFunctionCallingConfig(disable=True)
+    except Exception:
+        return None
+
+
+def _key_fingerprint(value: str | None) -> str:
+    if not value:
+        return ""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+
+
+def get_provider_model_cache_stats() -> dict[str, int]:
+    return {
+        "cached_models": len(_PROVIDER_MODEL_CACHE),
+        "init_count": _PROVIDER_MODEL_INIT_COUNT,
+    }
+
+
+def clear_provider_model_cache() -> None:
+    global _PROVIDER_MODEL_INIT_COUNT
+    with _PROVIDER_MODEL_LOCK:
+        _PROVIDER_MODEL_CACHE.clear()
+        _PROVIDER_MODEL_INIT_COUNT = 0
+
+
+def _build_provider_chat_model(
     entry: ModelEntry,
     *,
-    temperature: float = 0.2,
-    timeout_seconds: float | None = None,
+    temperature: float,
+    timeout: float,
 ) -> BaseChatModel:
-    """Instantiate a concrete LangChain chat model for a verified ModelEntry."""
-    timeout = timeout_seconds or settings.LLM_REQUEST_TIMEOUT_SECONDS
-
     if entry.provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -296,4 +330,43 @@ def create_provider_chat_model(
         )
 
     raise ValueError(f"Unsupported LLM provider: {entry.provider}")
+
+
+def create_provider_chat_model(
+    entry: ModelEntry,
+    *,
+    temperature: float = 0.2,
+    timeout_seconds: float | None = None,
+) -> BaseChatModel:
+    """Return a cached thread-safe LangChain chat model for a verified ModelEntry."""
+    global _PROVIDER_MODEL_INIT_COUNT
+    timeout = timeout_seconds or settings.LLM_REQUEST_TIMEOUT_SECONDS
+    key_map = {
+        "gemini": settings.GEMINI_API_KEY,
+        "groq": settings.GROQ_API_KEY,
+        "cloudflare": f"{settings.CLOUDFLARE_ACCOUNT_ID}:{settings.CLOUDFLARE_API_TOKEN}",
+        "openrouter": settings.OPENROUTER_API_KEY,
+    }
+    cache_key = (
+        entry.provider,
+        entry.model_id,
+        round(float(temperature), 4),
+        round(float(timeout), 3),
+        _key_fingerprint(key_map.get(entry.provider)),
+    )
+    cached = _PROVIDER_MODEL_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    with _PROVIDER_MODEL_LOCK:
+        cached = _PROVIDER_MODEL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        model = _build_provider_chat_model(
+            entry,
+            temperature=temperature,
+            timeout=timeout,
+        )
+        _PROVIDER_MODEL_CACHE[cache_key] = model
+        _PROVIDER_MODEL_INIT_COUNT += 1
+        return model
 

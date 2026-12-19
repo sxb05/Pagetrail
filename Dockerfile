@@ -21,28 +21,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PYTHONPATH=/app/backend
 
-# Memory note: guardrails ML models (jailbreak + PII) consume ~350 MB RAM
-# on first request.  On hosting plans with ≤ 512 MB RAM (e.g. Render free
-# tier) set PAGETRAIL_GUARDRAILS=false in the service's environment
-# variables to skip the transformer models while keeping regex checks active.
-# Default to regex-only safety so the container can start on Render's
-# 512 MB tier. Set PAGETRAIL_GUARDRAILS=true on higher-memory deployments
-# to enable the transformer-based checks.
-ENV PAGETRAIL_GUARDRAILS=false
+# Hybrid guardrails mode for 512 MB main backend deployment:
+# - PAGETRAIL_GUARDRAILS_MODE=remote + PAGETRAIL_GUARDRAILS_PROVIDER=cloudflare
+#   uses zero-cost Cloudflare Workers AI serverless inference alongside local
+#   deterministic security/PII/secret checks (no 2+ GiB local ML models).
+# - Set PAGETRAIL_GUARDRAILS_PROVIDER=service + GUARDRAILS_SERVICE_URL/TOKEN to
+#   use the optional self-hosted guardrails_service container instead.
+ENV PAGETRAIL_GUARDRAILS_MODE=remote \
+    PAGETRAIL_GUARDRAILS_PROVIDER=cloudflare \
+    CLOUDFLARE_PROMPT_INJECTION_MODEL=@cf/meta/llama-3.1-8b-instruct-fast \
+    PAGETRAIL_CLOUDFLARE_PII_NER=true \
+    PAGETRAIL_GUARDRAILS=true
 
 WORKDIR /app
 
 COPY backend/requirements.txt ./backend/requirements.txt
 
 RUN pip install --no-cache-dir -r backend/requirements.txt
-
-# Optional image-build switch for deployments that need ML detectors pre-cached.
-# Render runtime environment variables are not available during Docker build.
-ARG PAGETRAIL_GUARDRAILS_BUILD=false
-RUN case "$(printf '%s' "$PAGETRAIL_GUARDRAILS_BUILD" | tr '[:upper:]' '[:lower:]')" in \
-      true|1|yes|on) python -m guardrails_ai.detect_jailbreak.post_install ;; \
-      *) echo "Skipping Guardrails model download (build-time ML flag disabled)" ;; \
-    esac
 
 COPY backend ./backend
 

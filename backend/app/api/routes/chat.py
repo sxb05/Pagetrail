@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.services.guardrails import (
     InputBlockedError,
     GuardrailsUnavailableError,
+    StreamingOutputSanitizer,
     contains_jailbreak,
     sanitize_assistant_output,
     validate_user_input,
@@ -42,6 +43,12 @@ from app.services.engineering_context import (
 )
 from app.services.engineering_specialists import classify_workflow
 from app.services.engineering_intent import classify_project_intent
+from app.services.latency_metrics import (
+    LatencyTracker,
+    attach_latency_tracker,
+    detach_latency_tracker,
+    measure_stage,
+)
 from app.services.llm_registry import get_model_display_name, resolve_policy_model
 from app.services.llm_router import get_last_routing_decision, reset_routing_decision
 from app.services.status_channel import attach_status_queue, detach_status_queue
@@ -871,47 +878,62 @@ def chat_stream(
     - `event: done`  -> {"role": "assistant", "content", "metadata"}
     - `event: error` -> {"detail"}
     """
+    tracker = LatencyTracker(endpoint="/api/chat/stream")
+    tracker_token = attach_latency_tracker(tracker)
     try:
-        safe_message = validate_user_input(request.message)
-    except InputBlockedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-    except GuardrailsUnavailableError:
-        logger.exception("Input guardrail failed")
-        raise HTTPException(
-            status_code=503,
-            detail="PageTrail's safety checks are temporarily unavailable.",
-        ) from None
+        try:
+            safe_message = validate_user_input(request.message)
+        except InputBlockedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except GuardrailsUnavailableError:
+            logger.exception("Input guardrail failed")
+            raise HTTPException(
+                status_code=503,
+                detail="PageTrail's safety checks are temporarily unavailable.",
+            ) from None
 
-    set_session_user_id(db, current_user.id)
-    conversation = (
-        db.query(Conversation)
-        .filter_by(thread_id=request.thread_id, user_id=current_user.id)
-        .first()
-    )
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+        with measure_stage("auth_and_conversation"):
+            set_session_user_id(db, current_user.id)
+            conversation = (
+                db.query(Conversation)
+                .filter_by(thread_id=request.thread_id, user_id=current_user.id)
+                .first()
+            )
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
 
-    try:
-        resolved_context = resolve_conversation_context(db, conversation, current_user)
-    except GuardrailsUnavailableError:
-        logger.exception("Project context guardrail failed")
-        raise HTTPException(
-            status_code=503,
-            detail="PageTrail's safety checks are temporarily unavailable.",
-        ) from None
+        try:
+            with measure_stage("project_context"):
+                resolved_context = resolve_conversation_context(db, conversation, current_user)
+        except GuardrailsUnavailableError:
+            logger.exception("Project context guardrail failed")
+            raise HTTPException(
+                status_code=503,
+                detail="PageTrail's safety checks are temporarily unavailable.",
+            ) from None
 
-    workflow_type = classify_workflow(safe_message)
-    if workflow_type != "general" and resolved_context.get("type") != "repository":
-        raise HTTPException(
-            status_code=422,
-            detail="Select a linked project repository to use code review, CI investigation, or issue triage.",
-        )
+        with measure_stage("intent_classification"):
+            workflow_type = classify_workflow(safe_message)
+        if workflow_type != "general" and resolved_context.get("type") != "repository":
+            raise HTTPException(
+                status_code=422,
+                detail="Select a linked project repository to use code review, CI investigation, or issue triage.",
+            )
 
-    project_id = conversation.project_id
-    repository_id = conversation.repository_id
-    context_type = resolved_context["type"]
+        project_id = conversation.project_id
+        repository_id = conversation.repository_id
+        context_type = resolved_context["type"]
+    except Exception:
+        tracker.finalize()
+        detach_latency_tracker(tracker_token)
+        raise
+
+    # Detach from the setup thread; event_generator will re-attach on its own
+    # execution context and finalize when the stream ends.
+    detach_latency_tracker(tracker_token)
 
     def event_generator():
+        gen_token = attach_latency_tracker(tracker)
         run_id: int | None = None
         result: dict[str, Any] = {}
         stream_routing_decision = None
@@ -1087,6 +1109,7 @@ def chat_stream(
                 }
 
                 streamed_parts: list[str] = []
+                output_sanitizer = StreamingOutputSanitizer()
                 if hasattr(agent, "stream"):
                     live_queue: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
                     status_queue: queue.SimpleQueue[tuple[str, dict[str, Any]]] = queue.SimpleQueue()
@@ -1157,7 +1180,10 @@ def chat_stream(
                                     delta_text = _extract_chunk_text(chunk)
                                     if delta_text:
                                         streamed_parts.append(delta_text)
-                                        yield _sse_event("delta", {"text": delta_text})
+                                        safe_delta = output_sanitizer.feed(delta_text)
+                                        if safe_delta:
+                                            tracker.mark_first_token()
+                                            yield _sse_event("delta", {"text": safe_delta})
                             elif mode == "values" and isinstance(payload, dict):
                                 result = payload
                     finally:
@@ -1189,6 +1215,10 @@ def chat_stream(
                     if isinstance(result.get("messages"), list) and result["messages"]
                     else "".join(streamed_parts)
                 )
+                flushed_tail = output_sanitizer.flush(sanitize_fn=sanitize_assistant_output)
+                if flushed_tail:
+                    tracker.mark_first_token()
+                    yield _sse_event("delta", {"text": flushed_tail})
                 answer = sanitize_assistant_output(raw_answer)
             else:
                 yield _sse_event(
@@ -1256,6 +1286,15 @@ def chat_stream(
                 )
             )
             db.commit()
+            tracker.mark_final_sse()
+            latency_summary = tracker.finalize()
+            metadata["request_id"] = tracker.request_id
+            metadata["latency_ms"] = {
+                "total": latency_summary["total_duration_ms"],
+                "ttft": latency_summary["ttft_ms"],
+                "guardrail": latency_summary["guardrail_duration_ms"],
+                "retrieval": latency_summary["retrieval_duration_ms"],
+            }
             yield _sse_event(
                 "done",
                 {"role": "assistant", "content": answer, "metadata": metadata},
@@ -1282,6 +1321,10 @@ def chat_stream(
             db.rollback()
             _finish_engineering_run(db, run_id, workflow_type=workflow_type, failed=True)
             yield _sse_event("error", {"detail": "Unable to generate a response. Please try again."})
+        finally:
+            if tracker.total_duration_ms is None:
+                tracker.finalize()
+            detach_latency_tracker(gen_token)
 
     return StreamingResponse(
         event_generator(),

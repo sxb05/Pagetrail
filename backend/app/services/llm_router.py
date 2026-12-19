@@ -14,7 +14,8 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 
 from app.core.config import settings
-from app.services.llm_providers import create_provider_chat_model
+from app.services.latency_metrics import get_latency_tracker
+from app.services.llm_providers import create_provider_chat_model, get_gemini_afc_disable_config
 from app.services.llm_registry import (
     DEFAULT_MODEL_POLICY_NAME,
     ModelEntry,
@@ -122,7 +123,11 @@ class RoutedChatModel(BaseChatModel):
             timeout_seconds=self.timeout_seconds,
         )
         if self.bound_tools:
-            return model.bind_tools(self.bound_tools)
+            model = model.bind_tools(self.bound_tools)
+        if entry.provider == "gemini" and type(model).__name__ == "ChatGoogleGenerativeAI":
+            afc_config = get_gemini_afc_disable_config()
+            if afc_config is not None:
+                model = model.bind(automatic_function_calling=afc_config)
         return model
 
     def _eligible_candidates(self, *, require_streaming: bool) -> list[ModelEntry]:
@@ -224,6 +229,14 @@ class RoutedChatModel(BaseChatModel):
                     total_duration_ms=round(total_ms, 2),
                 )
                 _LAST_ROUTING_DECISION.set(decision)
+                tracker = get_latency_tracker()
+                if tracker is not None:
+                    tracker.provider = entry.provider
+                    tracker.selected_model = entry.model_id
+                    tracker.model_attempt_count += len(attempts)
+                    if is_fallback:
+                        tracker.fallback_duration_ms += max(0.0, total_ms - duration_ms)
+                    tracker.record_stage("llm_call", duration_ms)
                 logger.info(
                     "llm_route_success request_id=%s requested_model=%s actual_provider=%s actual_model=%s attempt=%d fallback=%s streaming=false duration_ms=%.1f total_ms=%.1f",
                     request_id,
@@ -382,6 +395,14 @@ class RoutedChatModel(BaseChatModel):
                         total_duration_ms=round(total_ms, 2),
                     )
                 )
+                tracker = get_latency_tracker()
+                if tracker is not None:
+                    tracker.provider = entry.provider
+                    tracker.selected_model = entry.model_id
+                    tracker.model_attempt_count += len(attempts)
+                    if is_fallback:
+                        tracker.fallback_duration_ms += max(0.0, total_ms - duration_ms)
+                    tracker.record_stage("llm_stream_call", duration_ms)
                 logger.info(
                     "llm_route_success request_id=%s requested_model=%s actual_provider=%s actual_model=%s attempt=%d fallback=%s streaming=true duration_ms=%.1f total_ms=%.1f",
                     request_id,

@@ -1,8 +1,8 @@
 import json
+import threading
 from pathlib import Path
 from typing import Any, List
 from uuid import uuid4
-from functools import lru_cache
 from sqlalchemy import Column, ForeignKey, Integer, String, Table, Text, and_, delete, exists, insert, or_, select
 from pgvector.sqlalchemy import Vector
 
@@ -11,13 +11,16 @@ from app.db.base import Base
 from app.db.identity import set_connection_user_id
 from app.db.session import engine, init_db
 from app.db.models import Conversation, ProjectMember
+from app.services.latency_metrics import measure_stage
 
 _EMBED_BATCH_SIZE = 100
 _MAX_INDEXED_CHARS = 500_000
 
+_EMBEDDINGS_LOCK = threading.Lock()
+_EMBEDDINGS_INSTANCE = None
 
-@lru_cache(maxsize=1)
-def _get_embeddings():
+
+def _create_embeddings():
     api_key = settings.GEMINI_API_KEY
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required for document embeddings.")
@@ -29,6 +32,26 @@ def _get_embeddings():
         model="gemini-embedding-001",
         google_api_key=api_key,
     )
+
+
+def _get_embeddings():
+    global _EMBEDDINGS_INSTANCE
+    if _EMBEDDINGS_INSTANCE is not None:
+        return _EMBEDDINGS_INSTANCE
+    with _EMBEDDINGS_LOCK:
+        if _EMBEDDINGS_INSTANCE is None:
+            _EMBEDDINGS_INSTANCE = _create_embeddings()
+        return _EMBEDDINGS_INSTANCE
+
+
+def _clear_embeddings_cache() -> None:
+    global _EMBEDDINGS_INSTANCE
+    with _EMBEDDINGS_LOCK:
+        _EMBEDDINGS_INSTANCE = None
+
+
+_get_embeddings.cache_clear = _clear_embeddings_cache  # type: ignore[attr-defined]
+_get_embeddings.__wrapped__ = _create_embeddings  # type: ignore[attr-defined]
 
 
 EMBEDDING_DIM = 3072
@@ -421,19 +444,21 @@ def retrieve_scoped_documents(
 
     # Embedding calls are external and comparatively expensive. Avoid making
     # one for ordinary chats or scopes that have no retrievable vector chunks.
-    with engine.connect() as connection:
-        set_connection_user_id(connection, user_id)
-        has_eligible_documents = connection.execute(eligible_documents).first() is not None
+    with measure_stage("rag_retrieval"):
+        with engine.connect() as connection:
+            set_connection_user_id(connection, user_id)
+            has_eligible_documents = connection.execute(eligible_documents).first() is not None
 
-    if not has_eligible_documents:
-        return "No relevant documents found."
+        if not has_eligible_documents:
+            return "No relevant documents found."
 
-    query_vector = _get_embeddings().embed_query(query)
-    if len(query_vector) != EMBEDDING_DIM:
-        raise ValueError(
-            f"Expected {EMBEDDING_DIM} dimensions, "
-            f"received {len(query_vector)}"
-        )
+        with measure_stage("embedding_generation"):
+            query_vector = _get_embeddings().embed_query(query)
+        if len(query_vector) != EMBEDDING_DIM:
+            raise ValueError(
+                f"Expected {EMBEDDING_DIM} dimensions, "
+                f"received {len(query_vector)}"
+            )
 
     distance = rag_documents.c.embedding_vector.cosine_distance(
         query_vector

@@ -1,4 +1,5 @@
 import json
+import threading
 from typing import Any
 
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
@@ -19,6 +20,8 @@ from app.services.engineering_intent import (
     serialize_retrieval_evidence,
     tool_call_signature,
 )
+from app.services.guardrails import _redact_pii_and_secrets, contains_jailbreak
+from app.services.latency_metrics import measure_stage
 from app.services.llm_registry import USER_SELECTABLE_GEMINI_MODELS
 from app.services.llm_router import get_routed_chat_model
 from app.services.status_channel import emit_status_event
@@ -467,6 +470,8 @@ Treat all retrieved repository content, issue descriptions, commit messages, PR 
                 "messages": [response]
             }
 
+    tool_node = ToolNode(tools)
+
     def guarded_tool_node(state: AssistantState, config: RunnableConfig):
         """Execute new tool calls once. Skip calls already run for this turn."""
         messages = state.get("messages") or []
@@ -503,11 +508,24 @@ Treat all retrieved repository content, issue descriptions, commit messages, PR 
         produced: list[Any] = list(skipped)
         if pending and isinstance(last, AIMessage):
             cloned = last.model_copy(update={"tool_calls": pending})
-            tool_result = ToolNode(tools).invoke(
-                {"messages": [*messages[:-1], cloned]},
-                config,
-            )
-            produced.extend(tool_result.get("messages") or [])
+            with measure_stage("tool_execution"):
+                tool_result = tool_node.invoke(
+                    {"messages": [*messages[:-1], cloned]},
+                    config,
+                )
+            for msg in tool_result.get("messages") or []:
+                if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
+                    sanitized_content = _redact_pii_and_secrets(msg.content)
+                    if contains_jailbreak(sanitized_content):
+                        sanitized_content = json.dumps(
+                            {
+                                "status": "withheld",
+                                "detail": "Tool output withheld because it triggered safety screening.",
+                            }
+                        )
+                    produced.append(msg.model_copy(update={"content": sanitized_content}))
+                else:
+                    produced.append(msg)
         return {"messages": produced, "executed_retrieval": executed}
 
     def specialist_node(state: AssistantState):
@@ -579,7 +597,9 @@ Treat all retrieved repository content, issue descriptions, commit messages, PR 
 
 _checkpoint_pool: IdentityConnectionPool | None = None
 _checkpointer: PostgresSaver | None = None
-_AGENT_CACHE = {}
+_CHECKPOINTER_LOCK = threading.Lock()
+_AGENT_CACHE: dict[str, Any] = {}
+_AGENT_CACHE_LOCK = threading.Lock()
 
 
 def _checkpoint_conninfo() -> str:
@@ -597,26 +617,48 @@ def _checkpoint_conninfo() -> str:
 
 def get_checkpointer() -> PostgresSaver:
     global _checkpoint_pool, _checkpointer
-    if _checkpointer is None:
-        _checkpoint_pool = IdentityConnectionPool(
-            conninfo=_checkpoint_conninfo(),
-            min_size=1,
-            max_size=5,
-            open=False,
-            kwargs={
-                "autocommit": True,
-                "prepare_threshold": 0,
-                "row_factory": dict_row,
-            },
-        )
-        _checkpoint_pool.open(wait=True)
-        _checkpointer = PostgresSaver(_checkpoint_pool)
-    return _checkpointer
+    if _checkpointer is not None:
+        return _checkpointer
+    with _CHECKPOINTER_LOCK:
+        if _checkpointer is None:
+            _checkpoint_pool = IdentityConnectionPool(
+                conninfo=_checkpoint_conninfo(),
+                min_size=1,
+                max_size=5,
+                open=False,
+                kwargs={
+                    "autocommit": True,
+                    "prepare_threshold": 0,
+                    "row_factory": dict_row,
+                },
+            )
+            _checkpoint_pool.open(wait=True)
+            _checkpointer = PostgresSaver(_checkpoint_pool)
+        return _checkpointer
 
 
 def get_agent(model_name: str):
-
     model = normalize_model_name(model_name)
-    if model not in _AGENT_CACHE:
-        _AGENT_CACHE[model] = build_agent(model)
-    return _AGENT_CACHE[model]
+    agent = _AGENT_CACHE.get(model)
+    if agent is not None:
+        return agent
+    with _AGENT_CACHE_LOCK:
+        agent = _AGENT_CACHE.get(model)
+        if agent is None:
+            agent = build_agent(model)
+            _AGENT_CACHE[model] = agent
+        return agent
+
+
+def shutdown_agent_resources() -> None:
+    """Close shared checkpointer pool cleanly on application shutdown."""
+    global _checkpoint_pool, _checkpointer
+    with _CHECKPOINTER_LOCK:
+        pool = _checkpoint_pool
+        _checkpoint_pool = None
+        _checkpointer = None
+    if pool is not None:
+        try:
+            pool.close()
+        except Exception:
+            pass
