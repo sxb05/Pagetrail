@@ -303,6 +303,44 @@ def warmup_guardrails() -> None:
     _pii_guard()
 
 
+def is_production_environment() -> bool:
+    env_name = (os.getenv("PAGETRAIL_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    render_flag = (os.getenv("RENDER") or "").strip().lower() in {"1", "true", "yes", "on"}
+    return env_name in {"prod", "production"} or render_flag
+
+
+def validate_production_guardrails_config() -> dict[str, str]:
+    """
+    Fail startup in production if mandatory ML guardrails are disabled or
+    remote credentials are missing.
+    """
+    mode = get_guardrails_mode()
+    provider = get_guardrails_provider()
+    if not is_production_environment():
+        return {"mode": mode, "provider": provider}
+
+    if mode == "disabled":
+        raise GuardrailsUnavailableError(
+            "Refusing to start in production with PAGETRAIL_GUARDRAILS_MODE=disabled."
+        )
+    if mode == "remote":
+        if provider == "cloudflare":
+            acct = (os.getenv("CLOUDFLARE_ACCOUNT_ID") or settings.CLOUDFLARE_ACCOUNT_ID or "").strip()
+            tok = (os.getenv("CLOUDFLARE_API_TOKEN") or settings.CLOUDFLARE_API_TOKEN or "").strip()
+            if not acct or not tok:
+                raise GuardrailsUnavailableError(
+                    "Production remote/cloudflare guardrails require CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN."
+                )
+        elif provider == "service":
+            url = (os.getenv("GUARDRAILS_SERVICE_URL") or settings.GUARDRAILS_SERVICE_URL or "").strip()
+            tok = (os.getenv("GUARDRAILS_SERVICE_TOKEN") or settings.GUARDRAILS_SERVICE_TOKEN or "").strip()
+            if not url or not tok:
+                raise GuardrailsUnavailableError(
+                    "Production remote/service guardrails require GUARDRAILS_SERVICE_URL and GUARDRAILS_SERVICE_TOKEN."
+                )
+    return {"mode": mode, "provider": provider}
+
+
 def _matches_explicit_pattern(text: str) -> bool:
     return any(pattern.search(text) for pattern in EXPLICIT_JAILBREAK_PATTERNS)
 

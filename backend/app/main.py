@@ -28,7 +28,11 @@ from app.core.paths import (  # noqa: E402
     FRONTEND_DIR,
     FRONTEND_PUBLIC,
 )
-from app.services.guardrails import shutdown_remote_guardrails_client, warmup_guardrails  # noqa: E402
+from app.services.guardrails import (  # noqa: E402
+    shutdown_remote_guardrails_client,
+    validate_production_guardrails_config,
+    warmup_guardrails,
+)
 from app.services.telemetry import configure_telemetry, shutdown_telemetry  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -47,6 +51,7 @@ async def lifespan(_app: FastAPI):
     """Keep process startup independent from remote database availability."""
     logger.info("PageTrail application starting")
     get_jwt_secret()
+    validate_production_guardrails_config()
     configure_telemetry()
     if os.getenv("PAGETRAIL_WARMUP_GUARDRAILS", "false").strip().lower() in {"1", "true", "yes", "on"}:
         warmup_guardrails()

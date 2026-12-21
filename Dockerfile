@@ -27,7 +27,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 #   deterministic security/PII/secret checks (no 2+ GiB local ML models).
 # - Set PAGETRAIL_GUARDRAILS_PROVIDER=service + GUARDRAILS_SERVICE_URL/TOKEN to
 #   use the optional self-hosted guardrails_service container instead.
-ENV PAGETRAIL_GUARDRAILS_MODE=remote \
+ENV PAGETRAIL_ENV=production \
+    PAGETRAIL_GUARDRAILS_MODE=remote \
     PAGETRAIL_GUARDRAILS_PROVIDER=cloudflare \
     CLOUDFLARE_PROMPT_INJECTION_MODEL=@cf/meta/llama-3.1-8b-instruct-fast \
     PAGETRAIL_CLOUDFLARE_PII_NER=true \
@@ -35,9 +36,9 @@ ENV PAGETRAIL_GUARDRAILS_MODE=remote \
 
 WORKDIR /app
 
-COPY backend/requirements.txt ./backend/requirements.txt
+COPY backend/requirements-prod.txt ./backend/requirements-prod.txt
 
-RUN pip install --no-cache-dir -r backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements-prod.txt
 
 COPY backend ./backend
 

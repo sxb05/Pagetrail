@@ -61,7 +61,8 @@ class LatencyTracker:
             sum(
                 v
                 for k, v in self.stages_ms.items()
-                if k.startswith("guardrail_") or k in {"pii_redaction", "jailbreak_check"}
+                if k.startswith(("guardrail_", "cloudflare_", "remote_guardrail_"))
+                or k in {"pii_redaction", "jailbreak_check"}
             ),
             2,
         )

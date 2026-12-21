@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: pagetrail
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: PAGETRAIL_ENV
+        value: production
+      - key: PAGETRAIL_GUARDRAILS_MODE
+        value: remote
+      - key: PAGETRAIL_GUARDRAILS_PROVIDER
+        value: cloudflare
+      - key: CLOUDFLARE_PROMPT_INJECTION_MODEL
+        value: "@cf/meta/llama-3.1-8b-instruct-fast"
+      - key: PAGETRAIL_CLOUDFLARE_PII_NER
+        value: "true"
+      - key: PAGETRAIL_GUARDRAILS
+        value: "true"
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+
