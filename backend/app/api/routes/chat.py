@@ -449,7 +449,12 @@ def _build_conversational_project_intelligence(
     question: str,
 ) -> dict[str, Any] | None:
     intent = classify_project_intent(question)
-    if intent == "project_question":
+    lowered = question.lower()
+    wants_timeline = any(
+        kw in lowered
+        for kw in ("slack", "calendar", "gmail", "email", "timeline", "today", "happened", "upcoming meeting")
+    )
+    if intent == "project_question" and not wants_timeline:
         return None
     from app.services.project_intelligence import (
         build_personal_workspace,
@@ -458,6 +463,7 @@ def _build_conversational_project_intelligence(
         generate_project_report,
         reconcile_project_tasks,
     )
+    from app.services.workspace_integrations import get_unified_project_timeline
 
     payload: dict[str, Any] = {"intent": intent}
     if intent == "user_work":
@@ -475,6 +481,10 @@ def _build_conversational_project_intelligence(
         payload["approval_note"] = (
             "Do not claim the database was modified. Present a structured proposal "
             "that the user can review and approve in the Project Operations panel."
+        )
+    if wants_timeline or intent in {"meeting_intelligence", "project_report"}:
+        payload["unified_timeline"] = get_unified_project_timeline(
+            db, project_id=project_id, user=user, limit=20
         )
     return payload
 

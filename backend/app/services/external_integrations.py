@@ -110,7 +110,7 @@ def list_external_integration_providers(db: Session, user: User) -> list[dict[st
                 "missing_env": missing_env,
                 "implemented_sync": spec.implemented_sync,
                 "connection_status": conn.connection_status if conn else "not_connected",
-                "external_account_name": conn.external_account_name if conn else None,
+                "external_account_name": conn.display_name if conn else None,
                 "status": status_label,
             }
         )
