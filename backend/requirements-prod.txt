@@ -1,0 +1,50 @@
+# Production dependencies for Pagetrail 512 MB Render Free deployment.
+# Heavyweight local ML packages (guardrails-ai-detect-jailbreak,
+# guardrails-ai-detect-pii, torch, transformers, spacy) are intentionally
+# excluded because ML inference runs serverlessly via Cloudflare Workers AI.
+
+# Multi-Agent Core & Orchestration
+langgraph==1.2.11
+langgraph-checkpoint==4.2.0
+langgraph-prebuilt==1.1.0
+langgraph-sdk==0.4.4
+langchain==1.4.0
+langchain-core==1.6.2
+langchain-community==0.4.2
+langsmith==0.12.2
+
+# LLM Providers & Search Tools
+google-genai==2.22.0
+google-auth
+langchain-google-genai==4.4.0
+groq==0.37.1
+langchain-groq==1.1.3
+tavily-python==0.8.1
+langchain-tavily==0.2.18
+langchain-text-splitters==1.1.2
+langchainhub==0.1.21
+
+# PostgreSQL Database & Persistence
+SQLAlchemy==2.0.52
+alembic
+langgraph-checkpoint-postgres
+psycopg[binary]
+psycopg-pool
+pgvector
+
+# Document Parsing & Storage
+pypdf
+docx2txt
+
+# Environment Configuration
+python-dotenv
+
+# Web API framework
+fastapi==0.117.1
+uvicorn[standard]
+python-multipart
+pydantic==2.13.5
+pydantic-settings
+PyJWT[crypto]
+httpx
+

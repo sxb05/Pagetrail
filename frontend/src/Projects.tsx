@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import RepositoryHealth from "./agent-ops/RepositoryHealth";
 import ProjectIntelligencePanel from "./components/ProjectIntelligencePanel";
+import { EvaluationDashboardPanel, WorkspaceProvidersAndTimeline } from "./components/WorkspaceIntegrationsAndEvals";
 import { AvatarGroup, SkeletonReveal } from "./transitions/motion";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
@@ -333,7 +334,7 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
               <button className="operations-primary" onClick={() => setShowCreateTask(true)}><Plus size={16} /> New task</button>
             </header>
             <nav className="project-tabs" aria-label="Project sections">
-              {["overview", "intelligence", "tasks", "milestones", "members", "knowledge", "integrations", "agent-ops"].map((tab) => (
+              {["overview", "intelligence", "tasks", "milestones", "members", "knowledge", "integrations", "agent-ops", "evaluations"].map((tab) => (
                 <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
                   {tab === "agent-ops" ? "Agent Ops" : tab[0].toUpperCase() + tab.slice(1)}
                 </button>
@@ -390,11 +391,20 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
             {activeTab === "members" && <Members projectId={project.id} sessionId={sessionId} authenticatedFetch={authenticatedFetch} />}
             {activeTab === "knowledge" && <Knowledge projectId={project.id} sessionId={sessionId} authenticatedFetch={authenticatedFetch} />}
             {activeTab === "integrations" && (
-              <Integrations
-                project={project}
-                sessionId={sessionId}
-                authenticatedFetch={authenticatedFetch}
-              />
+              <>
+                <Integrations
+                  project={project}
+                  sessionId={sessionId}
+                  authenticatedFetch={authenticatedFetch}
+                />
+                <WorkspaceProvidersAndTimeline
+                  projectId={project.id}
+                  authenticatedFetch={authenticatedFetch}
+                />
+              </>
+            )}
+            {activeTab === "evaluations" && (
+              <EvaluationDashboardPanel authenticatedFetch={authenticatedFetch} />
             )}
             {activeTab === "agent-ops" && (
               <RepositoryHealth

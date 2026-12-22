@@ -26,7 +26,18 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     GOOGLE_CLIENT_ID: str | None = None
+    GOOGLE_CLIENT_SECRET: str | None = None
+    GOOGLE_INTEGRATION_REDIRECT_URI: str | None = None
     VITE_GOOGLE_CLIENT_ID: str | None = None
+
+    SLACK_CLIENT_ID: str | None = None
+    SLACK_CLIENT_SECRET: str | None = None
+    SLACK_REDIRECT_URI: str | None = None
+
+    MICROSOFT_CLIENT_ID: str | None = None
+    MICROSOFT_CLIENT_SECRET: str | None = None
+    MICROSOFT_TENANT_ID: str = "common"
+    MICROSOFT_REDIRECT_URI: str | None = None
 
     # These integrations are used by individual features, not by the web
     # server's import/startup path. Missing keys should not stop port binding.
@@ -72,6 +83,16 @@ class Settings(BaseSettings):
     LLM_CIRCUIT_BREAKER_RECOVERY_SECONDS: float = 60.0
     LLM_MODEL_DISCOVERY_ENABLED: bool = False
     LLM_MODEL_DISCOVERY_TTL_SECONDS: float = 300.0
+
+    # Hybrid Guardrails Architecture (local | remote | disabled)
+    PAGETRAIL_GUARDRAILS_MODE: str | None = None
+    PAGETRAIL_GUARDRAILS_PROVIDER: str = "cloudflare"
+    GUARDRAILS_SERVICE_URL: str | None = None
+    GUARDRAILS_SERVICE_TOKEN: str | None = None
+    GUARDRAILS_SERVICE_TIMEOUT_SECONDS: float = 10.0
+    CLOUDFLARE_GUARDRAIL_MODEL: str = "@cf/meta/llama-guard-3-8b"
+    CLOUDFLARE_PROMPT_GUARD_MODEL: str | None = None
+    CLOUDFLARE_DAILY_NEURON_LIMIT: float = 10000.0
 
 
 settings = Settings()

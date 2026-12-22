@@ -1373,6 +1373,25 @@ function App() {
       let buffer = "";
       let finalAssistantMessage: ChatMessage | null = null;
       let streamErrorMessage: string | null = null;
+      let pendingDelta = "";
+
+      const flushPendingDelta = () => {
+        if (!pendingDelta) return;
+        const chunkText = pendingDelta;
+        pendingDelta = "";
+        setMessages((current) => {
+          if (!current.length) return current;
+          const next = [...current];
+          const last = next[next.length - 1];
+          if (last?.role === "assistant") {
+            next[next.length - 1] = {
+              ...last,
+              content: `${last.content}${chunkText}`,
+            };
+          }
+          return next;
+        });
+      };
 
       const processSseFrame = (rawFrame: string) => {
         const lines = rawFrame.split(/\r?\n/);
@@ -1482,25 +1501,16 @@ function App() {
         } else if (eventName === "delta") {
           const deltaText = typeof payload.text === "string" ? payload.text : "";
           if (!deltaText) return;
-          setMessages((current) => {
-            if (!current.length) return current;
-            const next = [...current];
-            const last = next[next.length - 1];
-            if (last?.role === "assistant") {
-              next[next.length - 1] = {
-                ...last,
-                content: `${last.content}${deltaText}`,
-              };
-            }
-            return next;
-          });
+          pendingDelta += deltaText;
         } else if (eventName === "done") {
+          flushPendingDelta();
           finalAssistantMessage = {
             role: "assistant",
             content: typeof payload.content === "string" ? payload.content : "",
             metadata: (payload.metadata as MessageMetadata | undefined) ?? {},
           };
         } else if (eventName === "error") {
+          flushPendingDelta();
           streamErrorMessage = publicErrorMessage(payload.detail, "Unable to generate a response. Please try again.");
         }
       };
@@ -1514,9 +1524,11 @@ function App() {
         for (const frame of frames) {
           if (frame.trim()) processSseFrame(frame);
         }
+        flushPendingDelta();
       }
       if (buffer.trim()) {
         processSseFrame(buffer);
+        flushPendingDelta();
       }
 
       if (streamErrorMessage) {

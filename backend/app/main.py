@@ -18,6 +18,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 from app.api.routes.auth import get_jwt_secret, router as auth_router  # noqa: E402
 from app.api.routes.agent_ops import router as agent_ops_router  # noqa: E402
 from app.api.routes.chat import router as chat_router  # noqa: E402
+from app.api.routes.evaluations import router as evaluations_router  # noqa: E402
 from app.api.routes.health import router as health_router  # noqa: E402
 from app.api.routes.integrations import router as integrations_router
 from app.api.routes.project_intelligence import router as project_intelligence_router  # noqa: E402
@@ -28,6 +29,12 @@ from app.core.paths import (  # noqa: E402
     FRONTEND_DIR,
     FRONTEND_PUBLIC,
 )
+from app.services.guardrails import (  # noqa: E402
+    shutdown_remote_guardrails_client,
+    validate_production_guardrails_config,
+    warmup_guardrails,
+)
+from app.services.telemetry import configure_telemetry, shutdown_telemetry  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +52,26 @@ async def lifespan(_app: FastAPI):
     """Keep process startup independent from remote database availability."""
     logger.info("PageTrail application starting")
     get_jwt_secret()
+    validate_production_guardrails_config()
+    configure_telemetry()
+    if os.getenv("PAGETRAIL_WARMUP_GUARDRAILS", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        warmup_guardrails()
     yield
     logger.info("PageTrail application stopping")
+    try:
+        from app.services.agent import shutdown_agent_resources
+
+        shutdown_agent_resources()
+    except Exception:
+        pass
+    shutdown_remote_guardrails_client()
+    try:
+        from app.services.cloudflare_guardrails import shutdown_cloudflare_guardrail_client
+
+        shutdown_cloudflare_guardrail_client()
+    except Exception:
+        pass
+    shutdown_telemetry(timeout_seconds=2.0)
 
 
 app = FastAPI(title="PageTrail", lifespan=lifespan)
@@ -57,6 +82,7 @@ app.include_router(agent_ops_router)
 app.include_router(chat_router)
 app.include_router(projects_router)
 app.include_router(integrations_router)
+app.include_router(evaluations_router)
 app.include_router(project_intelligence_router)
 
 app.add_middleware(

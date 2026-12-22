@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.routes.auth import CurrentUser, get_db
@@ -47,6 +48,7 @@ from app.services.github_integration import (
     verify_github_installation,
 )
 from app.services.project_operations import (
+    ensure_personal_organization,
     get_project,
     require_org_member,
     require_project_manager,
@@ -615,4 +617,256 @@ async def index_project_repository_code(
         commit_sha=snapshot.commit_sha,
         files=snapshot.files,
         user_id=current_user.id,
+    )
+
+
+class WorkspaceOAuthStartRequest(BaseModel):
+    project_id: int | None = None
+
+
+class WorkspaceOAuthCallbackRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=1, max_length=512)
+
+
+class WorkspaceScopeUpdateRequest(BaseModel):
+    selected_calendars: list[str] | None = None
+    selected_channels: list[str] | None = None
+    mail_query_filters: list[str] | None = None
+    project_ids: list[int] | None = None
+
+
+class WorkspaceSyncRequest(BaseModel):
+    project_id: int
+    query: str | None = Field(default=None, max_length=256)
+    max_results: int = Field(default=20, ge=1, le=50)
+
+
+@router.get("/api/integrations/providers")
+def list_workspace_providers(
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.external_integrations import list_external_integration_providers
+    from app.services.workspace_integrations import MicrosoftGraphFoundation, PROVIDERS, _conn_meta
+
+    org = ensure_personal_organization(db, current_user)
+    items = list_external_integration_providers(db, current_user)
+    conns = {
+        c.provider: c
+        for c in db.query(IntegrationConnection)
+        .filter(IntegrationConnection.organization_id == org.id)
+        .all()
+    }
+    for item in items:
+        prov = item["provider"]
+        conn = conns.get(prov)
+        adapter = PROVIDERS.get(prov)
+        if adapter is not None:
+            item["implemented_sync"] = True
+            item["credentials_configured"] = adapter.is_configured()
+            item["missing_env"] = adapter.missing_env()
+        if conn is not None:
+            meta = _conn_meta(conn)
+            item["selected_calendars"] = meta.get("selected_calendars", [])
+            item["selected_channels"] = meta.get("selected_channels", [])
+            item["mail_query_filters"] = meta.get("mail_query_filters", [])
+            item["project_ids"] = meta.get("project_ids", [])
+            item["last_sync_at"] = meta.get("last_sync_at")
+            item["last_error"] = meta.get("last_error")
+            item["status_detail"] = meta.get("status_detail") or conn.connection_status
+        else:
+            item["selected_calendars"] = []
+            item["selected_channels"] = []
+            item["mail_query_filters"] = []
+            item["project_ids"] = []
+            item["last_sync_at"] = None
+            item["last_error"] = None
+            item["status_detail"] = "not_configured" if not item["credentials_configured"] else "not_connected"
+        if prov in {"outlook", "teams"}:
+            ms = MicrosoftGraphFoundation.status_summary()
+            item["credentials_configured"] = ms["configured"]
+            item["missing_env"] = ms["missing_env"]
+            item["status_detail"] = ms["status"]
+    return {"providers": items}
+
+
+@router.post("/api/integrations/{provider}/oauth/start")
+def start_workspace_oauth(
+    provider: str,
+    payload: WorkspaceOAuthStartRequest,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.workspace_integrations import PROVIDERS
+
+    adapter = PROVIDERS.get(provider)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail=f"Unsupported OAuth provider: {provider}")
+    try:
+        return adapter.build_authorize_url(db, user=current_user, project_id=payload.project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.post("/api/integrations/{provider}/oauth/callback")
+def complete_workspace_oauth(
+    provider: str,
+    payload: WorkspaceOAuthCallbackRequest,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.workspace_integrations import PROVIDERS, _conn_meta
+
+    adapter = PROVIDERS.get(provider)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail=f"Unsupported OAuth provider: {provider}")
+    try:
+        conn = adapter.exchange_code(db, user=current_user, code=payload.code, state=payload.state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    meta = _conn_meta(conn)
+    return {
+        "provider": conn.provider,
+        "connection_status": conn.connection_status,
+        "display_name": conn.display_name,
+        "scopes": meta.get("scopes", []),
+        "project_ids": meta.get("project_ids", []),
+    }
+
+
+@router.patch("/api/integrations/{provider}/scope")
+def update_workspace_integration_scope(
+    provider: str,
+    payload: WorkspaceScopeUpdateRequest,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.workspace_integrations import _conn_meta
+
+    org = ensure_personal_organization(db, current_user)
+    conn = (
+        db.query(IntegrationConnection)
+        .filter(
+            IntegrationConnection.organization_id == org.id,
+            IntegrationConnection.provider == provider,
+            IntegrationConnection.connection_status == "active",
+        )
+        .first()
+    )
+    if conn is None:
+        raise HTTPException(status_code=404, detail="Active integration connection not found.")
+    meta = _conn_meta(conn)
+    if payload.selected_calendars is not None:
+        meta["selected_calendars"] = [c.strip() for c in payload.selected_calendars if c.strip()][:10]
+    if payload.selected_channels is not None:
+        meta["selected_channels"] = [c.strip() for c in payload.selected_channels if c.strip()][:10]
+    if payload.mail_query_filters is not None:
+        meta["mail_query_filters"] = [q.strip() for q in payload.mail_query_filters if q.strip()][:5]
+    if payload.project_ids is not None:
+        for pid in payload.project_ids:
+            get_project(db, pid, current_user)
+        meta["project_ids"] = list(dict.fromkeys(payload.project_ids))
+    conn.granted_scopes = meta
+    db.commit()
+    return {"provider": provider, "scope": meta}
+
+
+@router.post("/api/integrations/{provider}/sync")
+def sync_workspace_provider(
+    provider: str,
+    payload: WorkspaceSyncRequest,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.workspace_integrations import (
+        GmailProvider,
+        GoogleCalendarProvider,
+        PROVIDERS,
+        SlackProvider,
+    )
+
+    adapter = PROVIDERS.get(provider)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail=f"Sync is not implemented for provider: {provider}")
+    org = ensure_personal_organization(db, current_user)
+    conn = (
+        db.query(IntegrationConnection)
+        .filter(
+            IntegrationConnection.organization_id == org.id,
+            IntegrationConnection.provider == provider,
+            IntegrationConnection.connection_status == "active",
+        )
+        .first()
+    )
+    if conn is None:
+        raise HTTPException(status_code=404, detail=f"No active {provider} connection found.")
+    try:
+        if isinstance(adapter, GoogleCalendarProvider):
+            return adapter.sync_project_events(
+                db, conn=conn, project_id=payload.project_id, user=current_user, max_results=payload.max_results
+            )
+        if isinstance(adapter, GmailProvider):
+            return adapter.sync_project_messages(
+                db,
+                conn=conn,
+                project_id=payload.project_id,
+                user=current_user,
+                query=payload.query,
+                max_results=payload.max_results,
+            )
+        if isinstance(adapter, SlackProvider):
+            return adapter.sync_project_channels(
+                db, conn=conn, project_id=payload.project_id, user=current_user, limit_per_channel=payload.max_results
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    raise HTTPException(status_code=400, detail=f"Unsupported sync provider: {provider}")
+
+
+@router.delete("/api/integrations/providers/{provider}", status_code=status.HTTP_204_NO_CONTENT)
+def disconnect_workspace_provider(
+    provider: str,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+):
+    from app.services.workspace_integrations import PROVIDERS
+
+    adapter = PROVIDERS.get(provider)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail=f"Unsupported provider: {provider}")
+    org = ensure_personal_organization(db, current_user)
+    conn = (
+        db.query(IntegrationConnection)
+        .filter(
+            IntegrationConnection.organization_id == org.id,
+            IntegrationConnection.provider == provider,
+        )
+        .first()
+    )
+    if conn is None:
+        raise HTTPException(status_code=404, detail="Integration connection not found.")
+    adapter.disconnect(db, conn, current_user)
+
+
+@router.get("/api/projects/{project_id}/timeline")
+def get_project_timeline(
+    project_id: int,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+    provider: str | None = Query(default=None),
+    event_type: str | None = Query(default=None),
+    actor: str | None = Query(default=None),
+    limit: int = Query(default=40, ge=1, le=100),
+):
+    from app.services.workspace_integrations import get_unified_project_timeline
+
+    return get_unified_project_timeline(
+        db,
+        project_id=project_id,
+        user=current_user,
+        provider=provider,
+        event_type=event_type,
+        actor=actor,
+        limit=limit,
     )

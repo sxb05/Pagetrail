@@ -37,6 +37,9 @@ jobs:
       - name: Run backend tests
         run: python -m pytest backend/tests -v
 
+      - name: Run Chapter 06 offline evaluations
+        run: python -c "from app.services.evaluation_framework import run_evaluation_suite; r = run_evaluation_suite(persist=False); assert not r['regression_warnings'], r['regression_warnings']"
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -65,6 +68,8 @@ jobs:
           set -euo pipefail
           container_id="$(docker run -d --rm -p 18081:18081 \
             -e PORT=18081 \
+            -e PAGETRAIL_ENV=development \
+            -e PAGETRAIL_GUARDRAILS_MODE=disabled \
             -e PAGETRAIL_GUARDRAILS=false \
             -e JWT_SECRET_KEY=test-only-ci-jwt-secret-key-at-least-32-characters \
             pagetrail-ci)"
