@@ -54,8 +54,9 @@ def _setup_sqlite_db(monkeypatch):
     return engine
 
 
-def test_provider_model_single_flight_concurrent_reuse():
+def test_provider_model_single_flight_concurrent_reuse(monkeypatch):
     llm_providers.clear_provider_model_cache()
+    monkeypatch.setattr(llm_providers.settings, "GEMINI_API_KEY", "test-only-gemini-key")
     entry = KNOWN_MODELS[("gemini", "gemini-2.5-flash")]
 
     def _call():
