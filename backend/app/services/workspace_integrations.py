@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -59,17 +59,61 @@ _OAUTH_STATE_TTL_MINUTES = 15
 _HTTP_TIMEOUT_SECONDS = 15.0
 
 
-def _fernet_instance() -> Fernet:
-    raw_secret = (
-        os.getenv("JWT_SECRET_KEY")
-        or settings.JWT_SECRET_KEY
-        or os.getenv("SECRET_KEY")
-        or settings.SECRET_KEY
-        or "pagetrail-dev-fallback-secret-key-change-me"
-    )
+def _derive_fernet(raw_secret: str) -> Fernet:
     digest = hashlib.sha256(raw_secret.encode("utf-8")).digest()
-    key = base64.urlsafe_b64encode(digest)
-    return Fernet(key)
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _fernet_instance() -> MultiFernet:
+    from app.services.guardrails import is_production_environment
+
+    primary = (
+        os.getenv("INTEGRATION_ENCRYPTION_KEY")
+        or settings.INTEGRATION_ENCRYPTION_KEY
+        or ""
+    ).strip()
+    if not primary:
+        if is_production_environment():
+            raise ValueError(
+                "INTEGRATION_ENCRYPTION_KEY is required in production to encrypt/decrypt OAuth tokens."
+            )
+        primary = (
+            os.getenv("JWT_SECRET_KEY")
+            or settings.JWT_SECRET_KEY
+            or os.getenv("SECRET_KEY")
+            or settings.SECRET_KEY
+            or "pagetrail-dev-fallback-secret-key-change-me"
+        )
+    fernets = [_derive_fernet(primary)]
+    previous = (os.getenv("INTEGRATION_ENCRYPTION_PREVIOUS_KEY") or "").strip()
+    if previous:
+        fernets.append(_derive_fernet(previous))
+    return MultiFernet(fernets)
+
+
+def validate_production_integrations_config() -> None:
+    """Ensure a stable integration encryption key is configured in production."""
+    from app.services.guardrails import is_production_environment
+
+    if not is_production_environment():
+        return
+    primary = (
+        os.getenv("INTEGRATION_ENCRYPTION_KEY")
+        or settings.INTEGRATION_ENCRYPTION_KEY
+        or ""
+    ).strip()
+    if not primary or len(primary) < 16:
+        raise RuntimeError(
+            "Production requires a stable INTEGRATION_ENCRYPTION_KEY (>= 16 chars) for OAuth credentials."
+        )
+    # If Google integration client ID is partially configured without secret (or vice versa),
+    # log a clear warning rather than failing Google Sign-In or app startup.
+    g_id = (os.getenv("GOOGLE_INTEGRATION_CLIENT_ID") or settings.GOOGLE_INTEGRATION_CLIENT_ID or "").strip()
+    g_sec = (os.getenv("GOOGLE_INTEGRATION_CLIENT_SECRET") or settings.GOOGLE_INTEGRATION_CLIENT_SECRET or "").strip()
+    if bool(g_id) != bool(g_sec):
+        logger.warning(
+            "Partial Google integration OAuth config detected: both GOOGLE_INTEGRATION_CLIENT_ID and GOOGLE_INTEGRATION_CLIENT_SECRET are required."
+        )
 
 
 def encrypt_oauth_credentials(payload: dict[str, Any]) -> str:
@@ -157,6 +201,8 @@ def _consume_oauth_state(
     db.commit()
     pkce_entry = _PKCE_CACHE.pop(state_hash, None)
     verifier = pkce_entry[0] if pkce_entry and pkce_entry[1] >= time.monotonic() else None
+    if provider in {IntegrationProvider.GOOGLE_CALENDAR.value, IntegrationProvider.GMAIL.value} and not verifier:
+        raise ValueError("PKCE code verifier missing or expired for OAuth callback.")
     return row, verifier
 
 
@@ -346,10 +392,18 @@ def _save_synced_events(
 
 class _GoogleOAuthBase(ExternalIntegrationAdapter):
     def _client_id(self) -> str:
-        return (os.getenv("GOOGLE_CLIENT_ID") or settings.GOOGLE_CLIENT_ID or "").strip()
+        return (
+            os.getenv("GOOGLE_INTEGRATION_CLIENT_ID")
+            or settings.GOOGLE_INTEGRATION_CLIENT_ID
+            or ""
+        ).strip()
 
     def _client_secret(self) -> str:
-        return (os.getenv("GOOGLE_CLIENT_SECRET") or settings.GOOGLE_CLIENT_SECRET or "").strip()
+        return (
+            os.getenv("GOOGLE_INTEGRATION_CLIENT_SECRET")
+            or settings.GOOGLE_INTEGRATION_CLIENT_SECRET
+            or ""
+        ).strip()
 
     def _redirect_uri(self) -> str:
         return (
@@ -523,6 +577,40 @@ class _GoogleOAuthBase(ExternalIntegrationAdapter):
         db.commit()
         return creds
 
+    def disconnect(self, db: Session, conn: IntegrationConnection, user: User) -> None:
+        revocation_error: str | None = None
+        try:
+            creds = decrypt_oauth_credentials(conn.credential_reference)
+            token = creds.get("refresh_token") or creds.get("access_token")
+            if token:
+                resp = _request_with_rate_limit(
+                    "POST",
+                    "https://oauth2.googleapis.com/revoke",
+                    data={"token": token},
+                )
+                if resp.status_code not in {200, 400}:
+                    revocation_error = f"Google token revocation returned HTTP {resp.status_code}."
+        except Exception as exc:
+            revocation_error = f"Google upstream revocation error: {exc}"
+
+        conn.connection_status = "revoked"
+        conn.credential_reference = "revoked"
+        meta = _conn_meta(conn)
+        meta["status_detail"] = "revoked" if revocation_error is None else "revoked_local_only"
+        meta["last_error"] = revocation_error
+        conn.granted_scopes = meta
+        db.add(
+            AuditLog(
+                organization_id=conn.organization_id,
+                actor_id=user.id,
+                action=f"integration.{self.capabilities.provider}.disconnect",
+                resource_type="integration_connection",
+                resource_id=str(conn.id),
+                before_state={"provider": self.capabilities.provider, "revocation_error": revocation_error},
+            )
+        )
+        db.commit()
+
 
 class GoogleCalendarProvider(_GoogleOAuthBase):
     capabilities = ProviderCapabilities(
@@ -531,7 +619,7 @@ class GoogleCalendarProvider(_GoogleOAuthBase):
         scopes=("https://www.googleapis.com/auth/calendar.readonly",),
         supports_pkce=True,
         supports_incremental_sync=True,
-        env_keys=("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+        env_keys=("GOOGLE_INTEGRATION_CLIENT_ID", "GOOGLE_INTEGRATION_CLIENT_SECRET"),
     )
 
     def list_calendars(self, db: Session, conn: IntegrationConnection) -> list[dict[str, Any]]:
@@ -651,7 +739,7 @@ class GmailProvider(_GoogleOAuthBase):
         scopes=("https://www.googleapis.com/auth/gmail.readonly",),
         supports_pkce=True,
         supports_incremental_sync=True,
-        env_keys=("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+        env_keys=("GOOGLE_INTEGRATION_CLIENT_ID", "GOOGLE_INTEGRATION_CLIENT_SECRET"),
     )
 
     def sync_project_messages(
@@ -801,7 +889,13 @@ class SlackProvider(ExternalIntegrationAdapter):
             raise ValueError(f"Slack OAuth exchange failed: {data.get('error') or resp.status_code}")
         team = data.get("team") or {}
         team_id = str(team.get("id") or f"slack-{user.id}")
-        creds = {"access_token": data["access_token"], "scope": data.get("scope", "")}
+        creds: dict[str, Any] = {"access_token": data["access_token"], "scope": data.get("scope", "")}
+        if data.get("refresh_token"):
+            creds["refresh_token"] = data["refresh_token"]
+        if data.get("expires_in"):
+            creds["expires_at"] = (
+                datetime.now(timezone.utc) + timedelta(seconds=int(data["expires_in"]))
+            ).isoformat()
         meta = {
             "scopes": str(creds["scope"]).split(","),
             "status_detail": "connected",
@@ -841,8 +935,92 @@ class SlackProvider(ExternalIntegrationAdapter):
         db.refresh(conn)
         return conn
 
-    def list_channels(self, db: Session, conn: IntegrationConnection) -> list[dict[str, Any]]:
+    def refresh_credentials(self, db: Session, conn: IntegrationConnection) -> dict[str, Any]:
         creds = decrypt_oauth_credentials(conn.credential_reference)
+        exp_raw = creds.get("expires_at")
+        if not exp_raw:
+            return creds
+        exp = datetime.fromisoformat(str(exp_raw))
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp > datetime.now(timezone.utc) + timedelta(seconds=60):
+            return creds
+        refresh_token = creds.get("refresh_token")
+        if not refresh_token:
+            conn.connection_status = "expired"
+            meta = _conn_meta(conn)
+            meta["status_detail"] = "expired"
+            conn.granted_scopes = meta
+            db.commit()
+            raise ValueError("Slack access token expired and no refresh token is available.")
+        resp = _request_with_rate_limit(
+            "POST",
+            "https://slack.com/api/oauth.v2.access",
+            data={
+                "client_id": self._client_id(),
+                "client_secret": self._client_secret(),
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+        )
+        data = resp.json() if resp.status_code == 200 else {}
+        if not data.get("ok") or not data.get("access_token"):
+            conn.connection_status = "expired"
+            meta = _conn_meta(conn)
+            meta["status_detail"] = "expired"
+            meta["last_error"] = f"Slack token refresh failed: {data.get('error') or resp.status_code}"
+            conn.granted_scopes = meta
+            db.commit()
+            raise ValueError(meta["last_error"])
+        creds["access_token"] = data["access_token"]
+        if data.get("refresh_token"):
+            creds["refresh_token"] = data["refresh_token"]
+        if data.get("expires_in"):
+            creds["expires_at"] = (
+                datetime.now(timezone.utc) + timedelta(seconds=int(data["expires_in"]))
+            ).isoformat()
+        conn.credential_reference = encrypt_oauth_credentials(creds)
+        conn.connection_status = "active"
+        db.commit()
+        return creds
+
+    def disconnect(self, db: Session, conn: IntegrationConnection, user: User) -> None:
+        revocation_error: str | None = None
+        try:
+            creds = decrypt_oauth_credentials(conn.credential_reference)
+            token = creds.get("access_token")
+            if token:
+                resp = _request_with_rate_limit(
+                    "POST",
+                    "https://slack.com/api/auth.revoke",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                data = resp.json() if resp.status_code == 200 else {}
+                if resp.status_code != 200 or not data.get("ok"):
+                    revocation_error = f"Slack auth.revoke failed: {data.get('error') or resp.status_code}"
+        except Exception as exc:
+            revocation_error = f"Slack upstream revocation error: {exc}"
+
+        conn.connection_status = "revoked"
+        conn.credential_reference = "revoked"
+        meta = _conn_meta(conn)
+        meta["status_detail"] = "revoked" if revocation_error is None else "revoked_local_only"
+        meta["last_error"] = revocation_error
+        conn.granted_scopes = meta
+        db.add(
+            AuditLog(
+                organization_id=conn.organization_id,
+                actor_id=user.id,
+                action=f"integration.{self.capabilities.provider}.disconnect",
+                resource_type="integration_connection",
+                resource_id=str(conn.id),
+                before_state={"provider": self.capabilities.provider, "revocation_error": revocation_error},
+            )
+        )
+        db.commit()
+
+    def list_channels(self, db: Session, conn: IntegrationConnection) -> list[dict[str, Any]]:
+        creds = self.refresh_credentials(db, conn)
         resp = _request_with_rate_limit(
             "GET",
             "https://slack.com/api/conversations.list",
@@ -864,7 +1042,7 @@ class SlackProvider(ExternalIntegrationAdapter):
         limit_per_channel: int = 25,
     ) -> dict[str, Any]:
         project = get_project(db, project_id, user)
-        creds = decrypt_oauth_credentials(conn.credential_reference)
+        creds = self.refresh_credentials(db, conn)
         meta = _conn_meta(conn)
         channels = list(meta.get("selected_channels") or [])
         if not channels:

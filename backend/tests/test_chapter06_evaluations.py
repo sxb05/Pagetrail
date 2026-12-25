@@ -66,12 +66,23 @@ def test_chapter06_evaluation_framework_metrics_and_admin_dashboard_api(monkeypa
 
         hist_res = client.get("/api/evaluations/history", headers=headers)
         assert hist_res.status_code == 200
-        assert len(hist_res.json()["items"]) == 1
+        assert len(hist_res.json()["items"]) == 0
 
         run_res = client.post("/api/evaluations/run", headers=headers)
         assert run_res.status_code == 200
-        assert run_res.json()["rag"]["hit_rate"] == 1.0
-        assert len(client.get("/api/evaluations/history", headers=headers).json()["items"]) == 2
+        run_data = run_res.json()
+        assert run_data["rag"]["hit_rate"] == 1.0
+        assert run_data["dataset_version"] == "1.1.0"
+        assert run_data["run_id"] is not None
+        assert len(run_data["model_identifiers"]) >= 1
+        assert len(client.get("/api/evaluations/history", headers=headers).json()["items"]) == 1
+
+        # Cross-organization isolation: another user must not see the first org's runs
+        u2 = f"eval_other_{uuid.uuid4().hex[:6]}"
+        assert client.post("/api/auth/register", json={"username": u2, "password": "password123"}).status_code == 201
+        tok2 = client.post("/api/auth/login", data={"username": u2, "password": "password123"}).json()["access_token"]
+        h2 = {"Authorization": f"Bearer {tok2}"}
+        assert len(client.get("/api/evaluations/history", headers=h2).json()["items"]) == 0
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

@@ -11,7 +11,7 @@ from app.services.project_operations import ensure_personal_organization
 router = APIRouter(tags=["evaluations"])
 
 
-def _require_eval_admin(db: Session, current_user: CurrentUser) -> None:
+def _require_eval_admin(db: Session, current_user: CurrentUser) -> int:
     org = ensure_personal_organization(db, current_user)
     member = (
         db.query(OrganizationMember)
@@ -27,6 +27,7 @@ def _require_eval_admin(db: Session, current_user: CurrentUser) -> None:
             status_code=403,
             detail="Administrator authorization is required to access evaluations.",
         )
+    return org.id
 
 
 @router.get("/api/evaluations/history")
@@ -35,8 +36,8 @@ def get_evaluations_history(
     db: Session = Depends(get_db),
     limit: int = Query(default=20, ge=1, le=50),
 ):
-    _require_eval_admin(db, current_user)
-    items = load_evaluation_history(limit=limit)
+    org_id = _require_eval_admin(db, current_user)
+    items = load_evaluation_history(limit=limit, db=db, organization_id=org_id)
     return {"items": items, "latest": items[-1] if items else None}
 
 
@@ -45,6 +46,11 @@ def trigger_evaluation_run(
     current_user: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    _require_eval_admin(db, current_user)
-    return run_evaluation_suite(persist=True)
+    org_id = _require_eval_admin(db, current_user)
+    return run_evaluation_suite(
+        persist=True,
+        db=db,
+        organization_id=org_id,
+        user_id=current_user.id,
+    )
 

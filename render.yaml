@@ -29,4 +29,6 @@ services:
         sync: false
       - key: JWT_SECRET_KEY
         sync: false
+      - key: INTEGRATION_ENCRYPTION_KEY
+        sync: false
 
