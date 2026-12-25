@@ -44,16 +44,26 @@ def _setup_db(monkeypatch):
 
 def test_chapter05_oauth_pkce_encrypted_tokens_incremental_sync_and_timeline(monkeypatch):
     engine, TestingSessionLocal = _setup_db(monkeypatch)
-    monkeypatch.setenv("GOOGLE_CLIENT_ID", "g-client-id")
-    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "g-client-secret")
+    # Google Sign-In client ID alone must not mark Calendar/Gmail configured
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "signin-only-client-id")
+    monkeypatch.setenv("GOOGLE_INTEGRATION_CLIENT_ID", "g-integ-client-id")
+    monkeypatch.setenv("GOOGLE_INTEGRATION_CLIENT_SECRET", "g-integ-client-secret")
+    monkeypatch.setenv("GOOGLE_INTEGRATION_REDIRECT_URI", "http://localhost:5173/integrations/google/callback")
     monkeypatch.setenv("SLACK_CLIENT_ID", "sl-client-id")
     monkeypatch.setenv("SLACK_CLIENT_SECRET", "sl-client-secret")
     monkeypatch.delenv("MICROSOFT_CLIENT_ID", raising=False)
     monkeypatch.delenv("MICROSOFT_CLIENT_SECRET", raising=False)
 
+    token_exchange_requests: list[dict] = []
+
     def _mock_http(method, url, **kwargs):
         if "oauth2.googleapis.com/token" in url:
+            token_exchange_requests.append(dict(kwargs.get("data") or {}))
             return httpx.Response(200, json={"access_token": "ya29.mock-access", "refresh_token": "1//mock-refresh", "expires_in": 3600, "scope": "https://www.googleapis.com/auth/calendar.readonly"})
+        if "oauth2.googleapis.com/revoke" in url:
+            return httpx.Response(200, json={})
+        if "slack.com/api/auth.revoke" in url:
+            return httpx.Response(200, json={"ok": True})
         if "calendar/v3/calendars" in url:
             return httpx.Response(
                 200,
@@ -125,10 +135,14 @@ def test_chapter05_oauth_pkce_encrypted_tokens_incremental_sync_and_timeline(mon
         start_cal = client.post("/api/integrations/google_calendar/oauth/start", json={"project_id": proj_id}, headers=h_owner)
         assert start_cal.status_code == 200
         state_cal = start_cal.json()["state"]
+        assert "client_id=g-integ-client-id" in start_cal.json()["authorize_url"]
+        assert "signin-only-client-id" not in start_cal.json()["authorize_url"]
         assert "code_challenge=" in start_cal.json()["authorize_url"]
         cb_cal = client.post("/api/integrations/google_calendar/oauth/callback", json={"code": "auth-code-1", "state": state_cal}, headers=h_owner)
         assert cb_cal.status_code == 200
         assert cb_cal.json()["connection_status"] == "active"
+        assert token_exchange_requests[-1]["client_id"] == "g-integ-client-id"
+        assert token_exchange_requests[-1]["client_secret"] == "g-integ-client-secret"
 
         # Verify token is encrypted at rest and never plaintext
         with TestingSessionLocal() as db:
@@ -171,8 +185,69 @@ def test_chapter05_oauth_pkce_encrypted_tokens_incremental_sync_and_timeline(mon
         # Cross-user project timeline isolation
         assert client.get(f"/api/projects/{proj_id}/timeline", headers=h_other).status_code in {403, 404}
 
-        # Disconnect revokes token
+        # Disconnect revokes token (upstream + local)
         assert client.delete("/api/integrations/providers/slack", headers=h_owner).status_code == 204
+        assert client.delete("/api/integrations/providers/google_calendar", headers=h_owner).status_code == 204
+        with TestingSessionLocal() as db:
+            for prov in (IntegrationProvider.SLACK.value, IntegrationProvider.GOOGLE_CALENDAR.value):
+                c = db.query(IntegrationConnection).filter_by(provider=prov).one()
+                assert c.connection_status == "revoked"
+                assert c.credential_reference == "revoked"
+
+        # Invalid state, duplicate callback, and missing PKCE verifier fail cleanly
+        assert client.post("/api/integrations/google_calendar/oauth/callback", json={"code": "x", "state": "nonexistent"}, headers=h_owner).status_code == 400
+        assert client.post("/api/integrations/google_calendar/oauth/callback", json={"code": "x", "state": state_cal}, headers=h_owner).status_code == 400
+        st_missing_pkce = client.post("/api/integrations/google_calendar/oauth/start", json={"project_id": proj_id}, headers=h_owner).json()["state"]
+        wi._PKCE_CACHE.clear()
+        assert client.post("/api/integrations/google_calendar/oauth/callback", json={"code": "x", "state": st_missing_pkce}, headers=h_owner).status_code == 400
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_production_oauth_encryption_key_required_and_rotation_supported(monkeypatch):
+    monkeypatch.setenv("PAGETRAIL_ENV", "production")
+    monkeypatch.delenv("INTEGRATION_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setattr(wi.settings, "INTEGRATION_ENCRYPTION_KEY", None)
+
+    try:
+        wi.validate_production_integrations_config()
+        assert False, "Expected RuntimeError when INTEGRATION_ENCRYPTION_KEY is missing in production"
+    except RuntimeError:
+        pass
+
+    monkeypatch.setenv("INTEGRATION_ENCRYPTION_KEY", "prod-primary-key-at-least-32-chars")
+    wi.validate_production_integrations_config()
+    encrypted = wi.encrypt_oauth_credentials({"access_token": "tok-1"})
+
+    # Key rotation: previous key still decrypts existing tokens
+    monkeypatch.setenv("INTEGRATION_ENCRYPTION_PREVIOUS_KEY", "prod-primary-key-at-least-32-chars")
+    monkeypatch.setenv("INTEGRATION_ENCRYPTION_KEY", "prod-rotated-key-at-least-32-chars")
+    decrypted = wi.decrypt_oauth_credentials(encrypted)
+    assert decrypted["access_token"] == "tok-1"
+
+
+def test_missing_google_integration_credentials_marks_not_configured_without_breaking_login(monkeypatch):
+    engine, _ = _setup_db(monkeypatch)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "signin-only-client-id")
+    monkeypatch.delenv("GOOGLE_INTEGRATION_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_INTEGRATION_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(wi.settings, "GOOGLE_INTEGRATION_CLIENT_ID", None)
+    monkeypatch.setattr(wi.settings, "GOOGLE_INTEGRATION_CLIENT_SECRET", None)
+    try:
+        client = TestClient(app)
+        u = f"nointeg_{uuid.uuid4().hex[:6]}"
+        assert client.post("/api/auth/register", json={"username": u, "password": "password123"}).status_code == 201
+        tok = client.post("/api/auth/login", data={"username": u, "password": "password123"}).json()["access_token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        res = client.get("/api/integrations/providers", headers=headers)
+        assert res.status_code == 200
+        by_prov = {p["provider"]: p for p in res.json()["providers"]}
+        assert by_prov["google_calendar"]["credentials_configured"] is False
+        assert by_prov["google_calendar"]["status_detail"] == "not_configured"
+        assert by_prov["gmail"]["credentials_configured"] is False
+        assert by_prov["gmail"]["status_detail"] == "not_configured"
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

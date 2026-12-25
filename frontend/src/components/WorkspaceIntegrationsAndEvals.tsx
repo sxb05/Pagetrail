@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Unplug, Play, ShieldCheck, Activity, Clock } from "lucide-react";
+import { savePendingOAuthState } from "./WorkspaceOAuthCallback";
 
 type AuthenticatedFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -35,6 +36,10 @@ type TimelineEvent = {
 
 type EvaluationReport = {
   dataset_version: string;
+  evaluation_category?: string;
+  provider_policy?: string;
+  model_identifiers?: string[];
+  run_id?: number;
   executed_at: string;
   duration_ms: number;
   rag: { hit_rate: number; context_precision: number; context_recall: number; mrr: number; cross_project_isolation_rate: number };
@@ -99,9 +104,10 @@ export function WorkspaceProvidersAndTimeline({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Unable to start OAuth authorization.");
-      if (data.authorize_url) {
-        window.open(data.authorize_url, "_blank", "noopener,noreferrer");
-        setStatusMsg(`Authorization started for ${provider}. Complete consent in the opened tab.`);
+      if (data.authorize_url && data.state) {
+        savePendingOAuthState({ provider, state: data.state, projectId });
+        setStatusMsg(`Redirecting to ${provider} for authorization...`);
+        window.location.assign(data.authorize_url);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "OAuth start failed.");
@@ -346,6 +352,14 @@ export function EvaluationDashboardPanel({
         </div>
       ) : (
         <p className="operations-empty">No evaluation runs recorded yet. Click "Run Evaluation Suite" to execute.</p>
+      )}
+      {latest && (
+        <p style={{ fontSize: "0.82rem", opacity: 0.78, marginTop: "0.65rem" }}>
+          Dataset v{latest.dataset_version}
+          {latest.evaluation_category ? ` · ${latest.evaluation_category}` : ""}
+          {latest.model_identifiers?.length ? ` · Models: ${latest.model_identifiers.join(", ")}` : ""}
+          {latest.run_id ? ` · Run #${latest.run_id}` : ""}
+        </p>
       )}
       {latest && latest.regression_warnings.length > 0 && (
         <div className="operations-error" style={{ marginTop: "0.75rem" }}>

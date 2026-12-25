@@ -7,11 +7,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from app.core.paths import DATA_DIR, REPO_ROOT
+from app.db.models import AgentRun, AgentRunStatus
 from app.services.engineering_intent import classify_project_intent, plan_engineering_retrieval
 from app.services.engineering_specialists import classify_workflow
 from app.services.guardrails import InputBlockedError, _redact_pii_and_secrets, contains_jailbreak, validate_user_input
 from app.services.latency_metrics import get_recent_latency_summaries
+from app.services.llm_registry import DEFAULT_MODEL_POLICY_NAME, DEFAULT_MODEL_PREFERENCE, get_preferred_model_order
 from app.services.llm_resilience import FailureCategory, classify_llm_error
 
 DATASETS_PATH = REPO_ROOT / "backend" / "evals" / "datasets.json"
@@ -205,7 +209,26 @@ def evaluate_latency_regression() -> dict[str, Any]:
     }
 
 
-def load_evaluation_history(limit: int = 20) -> list[dict[str, Any]]:
+def load_evaluation_history(
+    limit: int = 20,
+    *,
+    db: Session | None = None,
+    organization_id: int | None = None,
+) -> list[dict[str, Any]]:
+    if db is not None and organization_id is not None:
+        rows = (
+            db.query(AgentRun)
+            .filter(
+                AgentRun.organization_id == organization_id,
+                AgentRun.goal.like("evaluation_run:%"),
+                AgentRun.status == AgentRunStatus.COMPLETED,
+            )
+            .order_by(AgentRun.id.desc())
+            .limit(max(1, min(limit, 50)))
+            .all()
+        )
+        items = [r.result for r in reversed(rows) if isinstance(r.result, dict)]
+        return items
     if not EVAL_HISTORY_PATH.is_file():
         return []
     try:
@@ -215,7 +238,14 @@ def load_evaluation_history(limit: int = 20) -> list[dict[str, Any]]:
         return []
 
 
-def run_evaluation_suite(*, persist: bool = True) -> dict[str, Any]:
+def run_evaluation_suite(
+    *,
+    persist: bool = True,
+    db: Session | None = None,
+    organization_id: int | None = None,
+    user_id: int | None = None,
+    category: str = "offline_deterministic",
+) -> dict[str, Any]:
     t0 = time.monotonic()
     datasets = load_evaluation_datasets()
     rag = evaluate_rag_suite(datasets)
@@ -233,9 +263,14 @@ def run_evaluation_suite(*, persist: bool = True) -> dict[str, Any]:
     if tools["tool_selection_accuracy"] < 1.0:
         warnings.append("Tool selection accuracy below 1.00")
 
-    report = {
-        "dataset_version": datasets.get("version", "1.0.0"),
-        "executed_at": datetime.now(timezone.utc).isoformat(),
+    now = datetime.now(timezone.utc)
+    dataset_version = str(datasets.get("version", "1.0.0"))
+    report: dict[str, Any] = {
+        "dataset_version": dataset_version,
+        "evaluation_category": category,
+        "provider_policy": DEFAULT_MODEL_POLICY_NAME,
+        "model_identifiers": list(get_preferred_model_order() or DEFAULT_MODEL_PREFERENCE),
+        "executed_at": now.isoformat(),
         "duration_ms": round((time.monotonic() - t0) * 1000.0, 2),
         "rag": rag,
         "tool_calling": tools,
@@ -247,10 +282,26 @@ def run_evaluation_suite(*, persist: bool = True) -> dict[str, Any]:
     }
 
     if persist:
-        DATA_DIR.mkdir(exist_ok=True)
-        history = load_evaluation_history(limit=49)
-        history.append(report)
-        EVAL_HISTORY_PATH.write_text(json.dumps(history, indent=2), encoding="utf-8")
+        if db is not None and organization_id is not None and user_id is not None:
+            run_row = AgentRun(
+                organization_id=organization_id,
+                project_id=None,
+                requested_by=user_id,
+                goal=f"evaluation_run:{dataset_version}",
+                status=AgentRunStatus.COMPLETED,
+                started_at=now,
+                completed_at=now,
+                result=report,
+            )
+            db.add(run_row)
+            db.commit()
+            db.refresh(run_row)
+            report["run_id"] = run_row.id
+        else:
+            DATA_DIR.mkdir(exist_ok=True)
+            history = load_evaluation_history(limit=49)
+            history.append(report)
+            EVAL_HISTORY_PATH.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
     return report
 

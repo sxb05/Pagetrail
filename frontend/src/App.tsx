@@ -7,6 +7,7 @@ import Landing from "./Landing";
 import Projects from "./Projects";
 import Overview from "./Overview";
 import GitHubSetup from "./GitHubSetup";
+import WorkspaceOAuthCallback from "./components/WorkspaceOAuthCallback";
 import Aurora from "./Aurora";
 import BranchedMenu from "./components/BranchedMenu";
 import LatticeLoader, { type LatticeStatusKind } from "./components/LatticeLoader";
@@ -106,7 +107,7 @@ type AuthTransitionState =
   | { phase: "authenticating" | "preparing"; message: string; detail: string }
   | { phase: "error"; message: string; error: string; canRetryProfile: boolean };
 
-type AppRoute = "landing" | "login" | "signup" | "app" | "overview" | "projects" | "github-setup" | "not-found";
+type AppRoute = "landing" | "login" | "signup" | "app" | "overview" | "projects" | "github-setup" | "google-callback" | "slack-callback" | "not-found";
 
 function routeForPath(pathname: string): AppRoute {
   if (pathname === "/") return "landing";
@@ -116,6 +117,8 @@ function routeForPath(pathname: string): AppRoute {
   if (pathname === "/app" || pathname.startsWith("/chat/")) return "app";
   if (pathname === "/projects" || pathname.startsWith("/projects/")) return "projects";
   if (pathname === "/github/setup") return "github-setup";
+  if (pathname === "/integrations/google/callback") return "google-callback";
+  if (pathname === "/integrations/slack/callback") return "slack-callback";
   return "not-found";
 }
 
@@ -134,7 +137,9 @@ function protectedRedirect(): string {
       targetRoute === "app" ||
       targetRoute === "overview" ||
       targetRoute === "projects" ||
-      targetRoute === "github-setup"
+      targetRoute === "github-setup" ||
+      targetRoute === "google-callback" ||
+      targetRoute === "slack-callback"
     ) {
       return `${parsed.pathname}${parsed.search}`;
     }
@@ -890,7 +895,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const isPublicRoute = route === "landing" || route === "login" || route === "signup" || route === "github-setup" || route === "not-found";
+    const isPublicRoute = route === "landing" || route === "login" || route === "signup" || route === "github-setup" || route === "google-callback" || route === "slack-callback" || route === "not-found";
     document.documentElement.classList.toggle("public-route", isPublicRoute);
     document.body.classList.toggle("public-route", isPublicRoute);
   }, [route]);
@@ -910,7 +915,7 @@ function App() {
   }, [conversations, isLoggedIn, querySessionId]);
 
   useEffect(() => {
-    if ((route === "app" || route === "overview" || route === "projects" || route === "github-setup") && !isLoggedIn) {
+    if ((route === "app" || route === "overview" || route === "projects" || route === "github-setup" || route === "google-callback" || route === "slack-callback") && !isLoggedIn) {
       navigate(`/login?redirect=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
     }
   }, [route, isLoggedIn, navigate]);
@@ -1657,6 +1662,26 @@ function App() {
     }
     return (
       <GitHubSetup
+        authenticatedFetch={authenticatedFetch}
+        navigate={navigate}
+        sessionId={querySessionId}
+      />
+    );
+  }
+
+  if (route === "google-callback" || route === "slack-callback") {
+    if (!isLoggedIn || !querySessionId) {
+      return (
+        <AuthLoadingScreen
+          phase="authenticating"
+          message="Checking authentication..."
+          detail="Verifying your session..."
+        />
+      );
+    }
+    return (
+      <WorkspaceOAuthCallback
+        channel={route === "google-callback" ? "google" : "slack"}
         authenticatedFetch={authenticatedFetch}
         navigate={navigate}
         sessionId={querySessionId}

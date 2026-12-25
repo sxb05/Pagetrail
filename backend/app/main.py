@@ -35,6 +35,7 @@ from app.services.guardrails import (  # noqa: E402
     warmup_guardrails,
 )
 from app.services.telemetry import configure_telemetry, shutdown_telemetry  # noqa: E402
+from app.services.workspace_integrations import validate_production_integrations_config  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ async def lifespan(_app: FastAPI):
     logger.info("PageTrail application starting")
     get_jwt_secret()
     validate_production_guardrails_config()
+    validate_production_integrations_config()
     configure_telemetry()
     if os.getenv("PAGETRAIL_WARMUP_GUARDRAILS", "false").strip().lower() in {"1", "true", "yes", "on"}:
         warmup_guardrails()
