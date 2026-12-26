@@ -16,6 +16,9 @@ export const queryTimes = {
   conversationHistory: 30_000,
   conversationAttachments: 30_000,
   repositoryScans: 30_000,
+  workspaceProviders: 120_000,
+  projectTimeline: 30_000,
+  evaluationHistory: 60_000,
 };
 
 export const queryClient = new QueryClient({

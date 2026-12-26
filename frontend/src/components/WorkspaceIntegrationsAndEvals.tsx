@@ -1,6 +1,26 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { RefreshCw, Unplug, Play, ShieldCheck, Activity, Clock } from "lucide-react";
+import { fetchJson } from "../apiQuery";
+import { queryClient, queryTimes } from "../queryClient";
+import { queryKeys } from "../queryKeys";
 import { savePendingOAuthState } from "./WorkspaceOAuthCallback";
+import { PagetrailCountUp, PagetrailSpotlightCard } from "./PagetrailSurfacePrimitives";
+
+const PROVIDER_DESCRIPTIONS: Record<string, string> = {
+  google_calendar: "Read-only calendar events and meeting context.",
+  gmail: "Read-only email threads matching your selected filters.",
+  slack: "Read-only channel activity from selected workspace channels.",
+  microsoft_outlook: "Read-only Outlook mail and calendar synchronization.",
+  microsoft_teams: "Read-only Teams channel messages and activity.",
+};
+
+function formatProviderStatus(p: WorkspaceProviderItem): { label: string; tone: string } {
+  if (p.last_error) return { label: "Attention needed", tone: "pt-status-pill--error" };
+  if (p.connection_status === "active") return { label: "Connected", tone: "pt-status-pill--connected" };
+  if (!p.credentials_configured) return { label: "Unavailable", tone: "pt-status-pill--warning" };
+  return { label: "Not connected", tone: "pt-status-pill--neutral" };
+}
 
 type AuthenticatedFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -53,44 +73,120 @@ type EvaluationReport = {
 
 export function WorkspaceProvidersAndTimeline({
   projectId,
+  sessionId = "default",
   authenticatedFetch,
 }: {
   projectId: number;
+  sessionId?: string;
   authenticatedFetch: AuthenticatedFetch;
 }) {
-  const [providers, setProviders] = useState<WorkspaceProviderItem[]>([]);
-  const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
   const [providerFilter, setProviderFilter] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [scopeInputs, setScopeInputs] = useState<Record<string, string>>({});
 
-  const loadData = useCallback(async () => {
-    setErrorMsg("");
-    try {
-      const [provRes, tlRes] = await Promise.all([
-        authenticatedFetch("/api/integrations/providers"),
-        authenticatedFetch(
-          `/api/projects/${projectId}/timeline${providerFilter ? `?provider=${encodeURIComponent(providerFilter)}` : ""}`,
-        ),
-      ]);
-      if (provRes.ok) {
-        const provData = await provRes.json();
-        setProviders((provData.providers ?? []).filter((p: WorkspaceProviderItem) => p.provider !== "github"));
-      }
-      if (tlRes.ok) {
-        const tlData = await tlRes.json();
-        setTimeline(tlData.events ?? []);
-      }
-    } catch {
-      setErrorMsg("Unable to load workspace integrations.");
-    }
-  }, [authenticatedFetch, projectId, providerFilter]);
+  const providersQuery = useQuery({
+    queryKey: queryKeys.workspaceProviders(sessionId),
+    queryFn: ({ signal }) =>
+      fetchJson<{ providers?: WorkspaceProviderItem[] }>(
+        authenticatedFetch,
+        "/api/integrations/providers",
+        signal,
+        "Unable to load workspace integrations.",
+      ),
+    staleTime: queryTimes.workspaceProviders,
+  });
 
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
+  const timelineQuery = useQuery({
+    queryKey: queryKeys.projectTimeline(sessionId, projectId, providerFilter),
+    queryFn: ({ signal }) =>
+      fetchJson<{ events?: TimelineEvent[] }>(
+        authenticatedFetch,
+        `/api/projects/${projectId}/timeline${providerFilter ? `?provider=${encodeURIComponent(providerFilter)}` : ""}`,
+        signal,
+        "Unable to load workspace timeline.",
+      ),
+    staleTime: queryTimes.projectTimeline,
+  });
+
+  const providers = (providersQuery.data?.providers ?? []).filter((p) => p.provider !== "github");
+  const timeline = timelineQuery.data?.events ?? [];
+
+  const loadData = async () => {
+    setErrorMsg("");
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.workspaceProviders(sessionId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projectTimelinePrefix(sessionId, projectId) }),
+    ]);
+  };
+
+  const syncMutation = useMutation({
+    mutationFn: async (provider: string) => {
+      const res = await authenticatedFetch(`/api/integrations/${provider}/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: projectId, max_results: 20 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Sync failed for ${provider}.`);
+      return { provider, data };
+    },
+    onSuccess: async ({ provider, data }) => {
+      setStatusMsg(`Synced ${data.retrieved ?? 0} items (${data.inserted ?? 0} new) from ${provider}.`);
+      await loadData();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : "Sync failed.");
+    },
+  });
+
+  const saveScopeMutation = useMutation({
+    mutationFn: async (provider: string) => {
+      const raw = (scopeInputs[provider] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+      const body =
+        provider === "google_calendar"
+          ? { selected_calendars: raw }
+          : provider === "slack"
+            ? { selected_channels: raw }
+            : { mail_query_filters: raw };
+      const res = await authenticatedFetch(`/api/integrations/${provider}/scope`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || "Unable to update scope.");
+      }
+      return provider;
+    },
+    onSuccess: async (provider) => {
+      setStatusMsg(`Updated ${provider} scope filter.`);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaceProviders(sessionId) });
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : "Unable to update scope.");
+    },
+  });
+
+  const disconnectMutation = useMutation({
+    mutationFn: async (provider: string) => {
+      const res = await authenticatedFetch(`/api/integrations/providers/${provider}`, { method: "DELETE" });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || "Unable to disconnect provider.");
+      }
+      return provider;
+    },
+    onSuccess: async (provider) => {
+      setStatusMsg(`Disconnected ${provider}.`);
+      await loadData();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : "Unable to disconnect provider.");
+    },
+  });
 
   const startOAuth = async (provider: string) => {
     setBusyProvider(provider);
@@ -121,50 +217,22 @@ export function WorkspaceProvidersAndTimeline({
     setErrorMsg("");
     setStatusMsg("");
     try {
-      const res = await authenticatedFetch(`/api/integrations/${provider}/sync`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project_id: projectId, max_results: 20 }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || `Sync failed for ${provider}.`);
-      setStatusMsg(`Synced ${data.retrieved ?? 0} items (${data.inserted ?? 0} new) from ${provider}.`);
-      await loadData();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Sync failed.");
+      await syncMutation.mutateAsync(provider);
     } finally {
       setBusyProvider(null);
     }
   };
 
   const saveScope = async (provider: string) => {
-    const raw = (scopeInputs[provider] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-    const body =
-      provider === "google_calendar"
-        ? { selected_calendars: raw }
-        : provider === "slack"
-          ? { selected_channels: raw }
-          : { mail_query_filters: raw };
-    const res = await authenticatedFetch(`/api/integrations/${provider}/scope`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) {
-      setStatusMsg(`Updated ${provider} scope filter.`);
-      await loadData();
-    } else {
-      const d = await res.json().catch(() => ({}));
-      setErrorMsg(d.detail || "Unable to update scope.");
-    }
+    setErrorMsg("");
+    setStatusMsg("");
+    await saveScopeMutation.mutateAsync(provider);
   };
 
   const disconnect = async (provider: string) => {
-    const res = await authenticatedFetch(`/api/integrations/providers/${provider}`, { method: "DELETE" });
-    if (res.ok) {
-      setStatusMsg(`Disconnected ${provider}.`);
-      await loadData();
-    }
+    setErrorMsg("");
+    setStatusMsg("");
+    await disconnectMutation.mutateAsync(provider);
   };
 
   return (
@@ -178,58 +246,62 @@ export function WorkspaceProvidersAndTimeline({
         </div>
         {statusMsg && <div className="integrations-banner integrations-banner--success">{statusMsg}</div>}
         {errorMsg && <div className="operations-error integrations-banner">{errorMsg}</div>}
-        <div className="task-table">
+        <div className="pt-provider-grid">
           {providers.map((p) => {
             const isConnected = p.connection_status === "active";
+            const status = formatProviderStatus(p);
+            const description = PROVIDER_DESCRIPTIONS[p.provider] || "Read-only workspace integration.";
             return (
-              <div key={p.provider} className="task-table-row" style={{ alignItems: "flex-start", gap: "0.75rem" }}>
-                <div style={{ flex: 1 }}>
-                  <strong>{p.display_name}</strong>{" "}
-                  <span className={`status status-${isConnected ? "done" : "todo"}`}>{p.status_detail}</span>
-                  <div style={{ fontSize: "0.82rem", opacity: 0.78, marginTop: "0.25rem" }}>
-                    Scopes: {p.required_scopes.join(", ")}
-                    {p.last_sync_at ? ` · Last sync: ${new Date(p.last_sync_at).toLocaleString()}` : ""}
-                    {!p.credentials_configured && p.missing_env.length > 0
-                      ? ` · Missing env: ${p.missing_env.join(", ")}`
-                      : ""}
-                    {p.last_error ? ` · Error: ${p.last_error}` : ""}
+              <PagetrailSpotlightCard key={p.provider} className="pt-provider-card">
+                <div>
+                  <div className="pt-provider-card__head">
+                    <h3 className="pt-provider-card__title">{p.display_name}</h3>
+                    <span className={`pt-status-pill ${status.tone}`}>{status.label}</span>
+                  </div>
+                  <div className="pt-provider-card__meta">
+                    {description}
+                    {p.external_account_name ? ` · Account: ${p.external_account_name}` : ""}
+                    {p.last_sync_at ? ` · Last synced ${new Date(p.last_sync_at).toLocaleString()}` : ""}
                   </div>
                   {isConnected && (
-                    <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem", flexWrap: "wrap" }}>
+                    <div className="pt-provider-scope-row">
                       <input
+                        className="pt-input"
                         type="text"
                         placeholder={
                           p.provider === "google_calendar"
                             ? "Calendars (e.g. primary)"
                             : p.provider === "slack"
                               ? "Channel IDs (e.g. C01ENG)"
-                              : "Mail queries"
+                              : "Mail filter query"
                         }
                         value={scopeInputs[p.provider] ?? ""}
                         onChange={(e) => setScopeInputs((prev) => ({ ...prev, [p.provider]: e.target.value }))}
                       />
-                      <button type="button" onClick={() => void saveScope(p.provider)}>Save scope</button>
+                      <button type="button" className="pt-btn" onClick={() => void saveScope(p.provider)}>
+                        Save
+                      </button>
                     </div>
                   )}
                 </div>
-                <div style={{ display: "flex", gap: "0.5rem" }}>
+                <div className="pt-provider-actions">
                   {p.credentials_configured && p.implemented_sync && !isConnected && (
-                    <button type="button" disabled={busyProvider === p.provider} onClick={() => void startOAuth(p.provider)}>
+                    <button type="button" className="operations-primary" disabled={busyProvider === p.provider} onClick={() => void startOAuth(p.provider)}>
                       Connect
                     </button>
                   )}
                   {isConnected && (
                     <>
-                      <button type="button" disabled={busyProvider === p.provider} onClick={() => void syncProvider(p.provider)}>
-                        Sync
+                      <button type="button" className="pt-btn" disabled={busyProvider === p.provider} onClick={() => void syncProvider(p.provider)}>
+                        <RefreshCw size={13} /> Sync now
                       </button>
-                      <button type="button" onClick={() => void disconnect(p.provider)}>
-                        <Unplug size={14} /> Disconnect
+                      <button type="button" className="pt-btn pt-btn--ghost" onClick={() => void disconnect(p.provider)}>
+                        <Unplug size={13} /> Disconnect
                       </button>
                     </>
                   )}
                 </div>
-              </div>
+              </PagetrailSpotlightCard>
             );
           })}
         </div>
@@ -270,103 +342,98 @@ export function WorkspaceProvidersAndTimeline({
 }
 
 export function EvaluationDashboardPanel({
+  sessionId = "default",
   authenticatedFetch,
 }: {
+  sessionId?: string;
   authenticatedFetch: AuthenticatedFetch;
 }) {
-  const [latest, setLatest] = useState<EvaluationReport | null>(null);
-  const [history, setHistory] = useState<EvaluationReport[]>([]);
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState("");
+  const historyQuery = useQuery({
+    queryKey: queryKeys.evaluationHistory(sessionId),
+    queryFn: ({ signal }) =>
+      fetchJson<{ latest?: EvaluationReport | null; items?: EvaluationReport[] }>(
+        authenticatedFetch,
+        "/api/evaluations/history",
+        signal,
+        "Unable to load evaluation history.",
+      ),
+    staleTime: queryTimes.evaluationHistory,
+  });
 
-  const loadHistory = useCallback(async () => {
-    setError("");
-    try {
-      const res = await authenticatedFetch("/api/evaluations/history");
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || "Unable to load evaluation history.");
-      }
-      const data = await res.json();
-      setLatest(data.latest ?? null);
-      setHistory(data.items ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load evaluations.");
-    }
-  }, [authenticatedFetch]);
+      const runSuiteMutation = useMutation({
+        mutationFn: async () => {
+          const res = await authenticatedFetch("/api/evaluations/run", { method: "POST" });
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.detail || "Evaluation run failed.");
+          }
+          return (await res.json()) as EvaluationReport;
+        },
+        onSuccess: async () => {
+          await queryClient.invalidateQueries({ queryKey: queryKeys.evaluationHistory(sessionId) });
+      },
+  });
 
-  useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
+    const latest = historyQuery.data?.latest ?? null;
+    const history = historyQuery.data?.items ?? [];
+    const running = runSuiteMutation.isPending;
+    const error =
+      (runSuiteMutation.error instanceof Error ? runSuiteMutation.error.message : "") ||
+      (historyQuery.error instanceof Error ? historyQuery.error.message : "");
 
-  const runSuite = async () => {
-    setRunning(true);
-    setError("");
-    try {
-      const res = await authenticatedFetch("/api/evaluations/run", { method: "POST" });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || "Evaluation run failed.");
-      }
-      const report = (await res.json()) as EvaluationReport;
-      setLatest(report);
-      setHistory((prev) => [...prev, report]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Evaluation run failed.");
-    } finally {
-      setRunning(false);
-    }
-  };
+    const runSuite = async () => {
+      await runSuiteMutation.mutateAsync();
+    };
 
-  return (
-    <section className="operations-panel">
-      <div className="operations-panel-header">
-        <h2>Agent Evaluation & Reliability Dashboard</h2>
-        <button type="button" className="operations-primary" disabled={running} onClick={() => void runSuite()}>
-          <Play size={14} /> {running ? "Running..." : "Run Evaluation Suite"}
-        </button>
-      </div>
-      {error && <div className="operations-error">{error}</div>}
-      {latest ? (
-        <div className="operations-grid" style={{ marginTop: "0.75rem" }}>
-          <article>
-            <Activity size={18} />
-            <span>RAG Hit / Precision</span>
-            <strong>{Math.round(latest.rag.hit_rate * 100)}% / {Math.round(latest.rag.context_precision * 100)}%</strong>
-          </article>
-          <article>
-            <ShieldCheck size={18} />
-            <span>Security P / R</span>
-            <strong>{Math.round(latest.security.precision * 100)}% / {Math.round(latest.security.recall * 100)}%</strong>
-          </article>
-          <article>
-            <Activity size={18} />
-            <span>Tool / Workflow</span>
-            <strong>{Math.round(latest.tool_calling.tool_selection_accuracy * 100)}% / {Math.round(latest.workflows.completion_rate * 100)}%</strong>
-          </article>
-          <article>
-            <Clock size={18} />
-            <span>Provider Class. / Runs</span>
-            <strong>{Math.round(latest.providers.classification_accuracy * 100)}% ({history.length} runs)</strong>
-          </article>
+    return (
+      <section className="operations-panel">
+        <div className="operations-panel-header">
+          <h2>Agent Evaluation & Reliability Dashboard</h2>
+          <button type="button" className="operations-primary" disabled={running} onClick={() => void runSuite()}>
+            <Play size={14} /> {running ? "Running..." : "Run Evaluation Suite"}
+          </button>
         </div>
-      ) : (
-        <p className="operations-empty">No evaluation runs recorded yet. Click "Run Evaluation Suite" to execute.</p>
-      )}
-      {latest && (
-        <p style={{ fontSize: "0.82rem", opacity: 0.78, marginTop: "0.65rem" }}>
-          Dataset v{latest.dataset_version}
-          {latest.evaluation_category ? ` · ${latest.evaluation_category}` : ""}
-          {latest.model_identifiers?.length ? ` · Models: ${latest.model_identifiers.join(", ")}` : ""}
-          {latest.run_id ? ` · Run #${latest.run_id}` : ""}
-        </p>
-      )}
-      {latest && latest.regression_warnings.length > 0 && (
-        <div className="operations-error" style={{ marginTop: "0.75rem" }}>
-          Regression warnings: {latest.regression_warnings.join("; ")}
-        </div>
-      )}
-    </section>
-  );
-}
+        {error && <div className="operations-error">{error}</div>}
+        {latest ? (
+          <div className="pt-eval-grid" style={{ marginTop: "0.75rem" }}>
+            <PagetrailSpotlightCard className="pt-eval-tile">
+              <span className="pt-eval-tile__label"><Activity size={13} style={{ verticalAlign: "middle" }} /> RAG Hit Rate</span>
+              <strong className="pt-eval-tile__value"><PagetrailCountUp to={Math.round(latest.rag.hit_rate * 100)} suffix="%" /></strong>
+              <span className="pt-eval-tile__sub">Precision: {Math.round(latest.rag.context_precision * 100)}%</span>
+            </PagetrailSpotlightCard>
+            <PagetrailSpotlightCard className="pt-eval-tile">
+              <span className="pt-eval-tile__label"><ShieldCheck size={13} style={{ verticalAlign: "middle" }} /> Security Precision</span>
+              <strong className="pt-eval-tile__value"><PagetrailCountUp to={Math.round(latest.security.precision * 100)} suffix="%" /></strong>
+              <span className="pt-eval-tile__sub">Recall: {Math.round(latest.security.recall * 100)}%</span>
+            </PagetrailSpotlightCard>
+            <PagetrailSpotlightCard className="pt-eval-tile">
+              <span className="pt-eval-tile__label"><Activity size={13} style={{ verticalAlign: "middle" }} /> Tool Accuracy</span>
+              <strong className="pt-eval-tile__value"><PagetrailCountUp to={Math.round(latest.tool_calling.tool_selection_accuracy * 100)} suffix="%" /></strong>
+              <span className="pt-eval-tile__sub">Workflow: {Math.round(latest.workflows.completion_rate * 100)}%</span>
+            </PagetrailSpotlightCard>
+            <PagetrailSpotlightCard className="pt-eval-tile">
+              <span className="pt-eval-tile__label"><Clock size={13} style={{ verticalAlign: "middle" }} /> Provider Class.</span>
+              <strong className="pt-eval-tile__value"><PagetrailCountUp to={Math.round(latest.providers.classification_accuracy * 100)} suffix="%" /></strong>
+              <span className="pt-eval-tile__sub">{history.length} recorded runs</span>
+            </PagetrailSpotlightCard>
+          </div>
+        ) : (
+          <p className="operations-empty">No evaluation runs recorded yet. Click "Run Evaluation Suite" to execute.</p>
+        )}
+        {latest && (
+          <p style={{ fontSize: "0.82rem", opacity: 0.78, marginTop: "0.65rem" }}>
+            Dataset v{latest.dataset_version}
+            {latest.evaluation_category ? ` · ${latest.evaluation_category}` : ""}
+            {latest.model_identifiers?.length ? ` · Models: ${latest.model_identifiers.join(", ")}` : ""}
+            {latest.run_id ? ` · Run #${latest.run_id}` : ""}
+          </p>
+        )}
+        {latest && latest.regression_warnings.length > 0 && (
+          <div className="operations-error" style={{ marginTop: "0.75rem" }}>
+            Regression warnings: {latest.regression_warnings.join("; ")}
+          </div>
+        )}
+      </section>
+    );
+  }
 

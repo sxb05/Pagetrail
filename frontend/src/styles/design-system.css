@@ -1,0 +1,339 @@
+/* Pagetrail Shared Design System Tokens & Surface Enhancements
+ * Extends existing --app-* theme variables in styles.css for light and dark modes.
+ */
+
+:root {
+  --pt-radius-sm: 8px;
+  --pt-radius-md: 12px;
+  --pt-radius-lg: 16px;
+  --pt-radius-pill: 999px;
+
+  --pt-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.12), 0 8px 24px -16px rgba(0, 0, 0, 0.35);
+  --pt-shadow-elevated: 0 12px 32px -12px rgba(0, 0, 0, 0.45);
+  --pt-transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  --pt-transition-smooth: 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  --pt-ring-focus: 0 0 0 2px var(--app-background), 0 0 0 4px var(--app-accent);
+}
+
+html[data-theme="light"] {
+  --pt-shadow-card: 0 1px 2px rgba(24, 24, 27, 0.05), 0 10px 24px -16px rgba(24, 24, 27, 0.14);
+  --pt-shadow-elevated: 0 14px 32px -14px rgba(24, 24, 27, 0.16);
+}
+
+/* Global accessible focus ring for interactive controls */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+
+/* Pagetrail SpotlightCard wrapper normalization */
+.pt-spotlight-card.spotlight-card {
+  padding: 1.15rem 1.25rem;
+  border-radius: var(--pt-radius-lg);
+  background-color: var(--app-surface);
+  border: 1px solid var(--app-border-subtle);
+  box-shadow: var(--pt-shadow-card);
+  transition:
+    border-color var(--pt-transition-fast),
+    transform var(--pt-transition-fast),
+    box-shadow var(--pt-transition-smooth);
+}
+
+.pt-spotlight-card.spotlight-card:hover {
+  border-color: var(--app-border);
+}
+
+/* Pagetrail StarBorder primary CTA normalization */
+.pt-star-cta.star-border {
+  padding: 0.58rem 1.05rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition: transform var(--pt-transition-fast), opacity var(--pt-transition-fast);
+}
+
+.pt-star-cta.star-border:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+/* Integration provider grid & status badges */
+.pt-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 0.9rem;
+}
+
+.pt-provider-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.pt-provider-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.pt-provider-card__title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.pt-provider-card__meta {
+  font-size: 0.81rem;
+  color: var(--app-text-muted);
+  line-height: 1.5;
+  margin-top: 0.3rem;
+}
+
+.pt-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.62rem;
+  border-radius: var(--pt-radius-pill);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.pt-status-pill--connected {
+  color: var(--app-success);
+  background: var(--app-success-bg);
+  border-color: rgba(119, 185, 140, 0.25);
+}
+
+.pt-status-pill--warning {
+  color: var(--app-warning);
+  background: var(--app-warning-bg);
+  border-color: rgba(208, 161, 94, 0.25);
+}
+
+.pt-status-pill--error {
+  color: var(--app-danger);
+  background: var(--app-danger-bg);
+  border-color: rgba(224, 143, 136, 0.28);
+}
+
+.pt-status-pill--neutral {
+  color: var(--app-text-secondary);
+  background: var(--app-surface-elevated);
+  border-color: var(--app-border-subtle);
+}
+
+.pt-provider-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.pt-provider-scope-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  align-items: center;
+}
+
+.pt-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.48rem 0.72rem;
+  border-radius: var(--pt-radius-sm);
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+  font-size: 0.84rem;
+  font-family: inherit;
+}
+
+.pt-input::placeholder {
+  color: var(--app-text-muted);
+}
+
+.pt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.46rem 0.82rem;
+  border-radius: var(--pt-radius-sm);
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-elevated);
+  color: var(--app-text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--pt-transition-fast), border-color var(--pt-transition-fast);
+}
+
+.pt-btn:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+  border-color: var(--app-border);
+}
+
+.pt-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pt-btn--ghost {
+  background: transparent;
+  border-color: var(--app-border-subtle);
+  color: var(--app-text-secondary);
+}
+
+.pt-btn--ghost:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+  color: var(--app-text);
+}
+
+/* Streamlined project tabs */
+.project-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.35rem;
+  border-radius: var(--pt-radius-md);
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-border-subtle);
+}
+
+.project-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.78rem;
+  border-radius: var(--pt-radius-sm);
+  font-size: 0.83rem;
+  font-weight: 500;
+  transition: background-color var(--pt-transition-fast), color var(--pt-transition-fast);
+}
+
+.project-tabs button.active {
+  background: var(--app-surface-elevated);
+  color: var(--app-accent);
+  border-color: var(--app-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* Evaluation metrics grid */
+.pt-eval-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 0.8rem;
+}
+
+.pt-eval-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.pt-eval-tile__label {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--app-text-muted);
+  font-weight: 600;
+}
+
+.pt-eval-tile__value {
+  font-family: var(--display-font);
+  font-size: 1.45rem;
+  font-weight: 600;
+  color: var(--app-text);
+  line-height: 1.2;
+}
+
+.pt-eval-tile__sub {
+  font-size: 0.78rem;
+  color: var(--app-text-secondary);
+}
+
+/* Autonomous Engineering lifecycle stepper */
+.pt-lifecycle-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.75rem 0;
+}
+
+.pt-lifecycle-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.24rem 0.6rem;
+  border-radius: var(--pt-radius-pill);
+  font-size: 0.73rem;
+  font-weight: 600;
+  border: 1px solid var(--app-border-subtle);
+  background: var(--app-surface-muted);
+  color: var(--app-text-muted);
+}
+
+.pt-lifecycle-step--done {
+  color: var(--app-success);
+  background: var(--app-success-bg);
+  border-color: rgba(119, 185, 140, 0.28);
+}
+
+.pt-lifecycle-step--active {
+  color: var(--app-accent);
+  background: var(--app-accent-subtle);
+  border-color: rgba(232, 117, 54, 0.45);
+}
+
+.pt-lifecycle-step--error {
+  color: var(--app-danger);
+  background: var(--app-danger-bg);
+  border-color: rgba(224, 143, 136, 0.35);
+}
+
+.pt-diff-preview {
+  margin: 0.65rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: var(--pt-radius-md);
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-border-subtle);
+  font-family: var(--display-font);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 240px;
+}
+
+/* Chat composer & sidebar polish */
+.sidebar-nav-item,
+.conversation-item {
+  transition: background-color var(--pt-transition-fast), border-color var(--pt-transition-fast);
+}
+
+.composer-form:focus-within {
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 1px var(--app-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pt-spotlight-card.spotlight-card,
+  .pt-star-cta.star-border,
+  .sidebar-nav-item,
+  .conversation-item {
+    transition: none !important;
+  }
+
+  .pt-star-cta.star-border:hover:not(:disabled) {
+    transform: none;
+  }
+}
+

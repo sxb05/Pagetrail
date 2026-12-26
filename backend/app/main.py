@@ -17,6 +17,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from app.api.routes.auth import get_jwt_secret, router as auth_router  # noqa: E402
 from app.api.routes.agent_ops import router as agent_ops_router  # noqa: E402
+from app.api.routes.autonomous_ops import router as autonomous_ops_router  # noqa: E402
 from app.api.routes.chat import router as chat_router  # noqa: E402
 from app.api.routes.evaluations import router as evaluations_router  # noqa: E402
 from app.api.routes.health import router as health_router  # noqa: E402
@@ -81,6 +82,7 @@ app = FastAPI(title="PageTrail", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(health_router)
 app.include_router(agent_ops_router)
+app.include_router(autonomous_ops_router)
 app.include_router(chat_router)
 app.include_router(projects_router)
 app.include_router(integrations_router)

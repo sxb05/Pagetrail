@@ -386,7 +386,7 @@ export default function Landing({ onEnterApp, onLogin, onSignup }: Props) {
 
       <footer className="landing-footer">
         <a href="#top" className="brand" onClick={(event) => scrollToSection(event, "top")}><span className="brand-mark"><img src={brandLogoUrl} alt="" /></span><span>Pagetrail</span></a>
-        <nav aria-label="Footer navigation"><a href="#product" onClick={(event) => scrollToSection(event, "product")}>Product</a><a href="#features" onClick={(event) => scrollToSection(event, "features")}>Features</a><a href="#how-it-works" onClick={(event) => scrollToSection(event, "how-it-works")}>How it works</a></nav>
+        <nav aria-label="Footer navigation"><a href="#product" onClick={(event) => scrollToSection(event, "product")}>Product</a><a href="#features" onClick={(event) => scrollToSection(event, "features")}>Features</a><a href="#how-it-works" onClick={(event) => scrollToSection(event, "how-it-works")}>How it works</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
         <span>© 2026 Pagetrail</span>
       </footer>
     </main>

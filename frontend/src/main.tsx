@@ -9,6 +9,7 @@ import { ThemeProvider } from "./ThemeContext";
 import { queryClient } from "./queryClient";
 import "./styles.css";
 import "./styles/transitions.css";
+import "./styles/design-system.css";
 
 
 

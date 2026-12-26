@@ -2,22 +2,28 @@ import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Activity,
+  Bot,
   CalendarDays,
   CheckCircle2,
   CircleAlert,
+  FileText,
   FolderKanban,
   GitBranch,
+  Gauge,
   Link2,
   ListChecks,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   Unlink,
   Users,
 } from "lucide-react";
 import RepositoryHealth from "./agent-ops/RepositoryHealth";
 import ProjectIntelligencePanel from "./components/ProjectIntelligencePanel";
+import AutonomousEngineeringPanel from "./components/AutonomousEngineeringPanel";
 import { EvaluationDashboardPanel, WorkspaceProvidersAndTimeline } from "./components/WorkspaceIntegrationsAndEvals";
 import { AvatarGroup, SkeletonReveal } from "./transitions/motion";
 import { ThemeSelector } from "./ThemeContext";
@@ -334,9 +340,28 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
               <button className="operations-primary" onClick={() => setShowCreateTask(true)}><Plus size={16} /> New task</button>
             </header>
             <nav className="project-tabs" aria-label="Project sections">
-              {["overview", "intelligence", "tasks", "milestones", "members", "knowledge", "integrations", "agent-ops", "evaluations"].map((tab) => (
-                <button key={tab} className={activeTab === tab ? "active" : ""} onClick={() => setActiveTab(tab)}>
-                  {tab === "agent-ops" ? "Agent Ops" : tab[0].toUpperCase() + tab.slice(1)}
+              {(
+                [
+                  { id: "overview", label: "Overview", icon: <FolderKanban size={14} /> },
+                  { id: "intelligence", label: "Intelligence", icon: <Sparkles size={14} /> },
+                  { id: "autonomous", label: "Autonomous", icon: <Bot size={14} /> },
+                  { id: "tasks", label: "Tasks", icon: <ListChecks size={14} /> },
+                  { id: "milestones", label: "Milestones", icon: <CalendarDays size={14} /> },
+                  { id: "members", label: "Team", icon: <Users size={14} /> },
+                  { id: "knowledge", label: "Knowledge", icon: <FileText size={14} /> },
+                  { id: "integrations", label: "Integrations", icon: <Link2 size={14} /> },
+                  { id: "agent-ops", label: "Repo Health", icon: <Activity size={14} /> },
+                  { id: "evaluations", label: "Evaluations", icon: <Gauge size={14} /> },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={activeTab === tab.id ? "active" : ""}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
                 </button>
               ))}
             </nav>
@@ -399,12 +424,22 @@ export default function Projects({ authenticatedFetch, navigate, username, sessi
                 />
                 <WorkspaceProvidersAndTimeline
                   projectId={project.id}
+                  sessionId={sessionId}
                   authenticatedFetch={authenticatedFetch}
                 />
               </>
             )}
             {activeTab === "evaluations" && (
-              <EvaluationDashboardPanel authenticatedFetch={authenticatedFetch} />
+              <EvaluationDashboardPanel
+                sessionId={sessionId}
+                authenticatedFetch={authenticatedFetch}
+              />
+            )}
+            {activeTab === "autonomous" && (
+              <AutonomousEngineeringPanel
+                projectId={project.id}
+                authenticatedFetch={authenticatedFetch}
+              />
             )}
             {activeTab === "agent-ops" && (
               <RepositoryHealth

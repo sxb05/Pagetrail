@@ -46,4 +46,12 @@ export const queryKeys = {
     [...sessionRoot(sessionId), "overview", "metrics"] as const,
   overviewDetails: (sessionId: string) =>
     [...sessionRoot(sessionId), "overview", "details"] as const,
+  workspaceProviders: (sessionId: string) =>
+    [...sessionRoot(sessionId), "integrations", "providers"] as const,
+  projectTimelinePrefix: (sessionId: string, projectId: number) =>
+    [...sessionRoot(sessionId), "projects", projectId, "timeline"] as const,
+  projectTimeline: (sessionId: string, projectId: number, providerFilter: string) =>
+    [...sessionRoot(sessionId), "projects", projectId, "timeline", providerFilter] as const,
+  evaluationHistory: (sessionId: string) =>
+    [...sessionRoot(sessionId), "evaluations", "history"] as const,
 };

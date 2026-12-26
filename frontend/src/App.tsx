@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useQuery } from "@tanstack/react-query";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
 import Landing from "./Landing";
+import LegalPage from "./LegalPage";
 import Projects from "./Projects";
 import Overview from "./Overview";
 import GitHubSetup from "./GitHubSetup";
@@ -107,12 +108,14 @@ type AuthTransitionState =
   | { phase: "authenticating" | "preparing"; message: string; detail: string }
   | { phase: "error"; message: string; error: string; canRetryProfile: boolean };
 
-type AppRoute = "landing" | "login" | "signup" | "app" | "overview" | "projects" | "github-setup" | "google-callback" | "slack-callback" | "not-found";
+type AppRoute = "landing" | "login" | "signup" | "privacy" | "terms" | "app" | "overview" | "projects" | "github-setup" | "google-callback" | "slack-callback" | "not-found";
 
 function routeForPath(pathname: string): AppRoute {
   if (pathname === "/") return "landing";
   if (pathname === "/login") return "login";
   if (pathname === "/signup") return "signup";
+  if (pathname === "/privacy") return "privacy";
+  if (pathname === "/terms") return "terms";
   if (pathname === "/overview") return "overview";
   if (pathname === "/app" || pathname.startsWith("/chat/")) return "app";
   if (pathname === "/projects" || pathname.startsWith("/projects/")) return "projects";
@@ -895,7 +898,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const isPublicRoute = route === "landing" || route === "login" || route === "signup" || route === "github-setup" || route === "google-callback" || route === "slack-callback" || route === "not-found";
+    const isPublicRoute = route === "landing" || route === "login" || route === "signup" || route === "privacy" || route === "terms" || route === "github-setup" || route === "google-callback" || route === "slack-callback" || route === "not-found";
     document.documentElement.classList.toggle("public-route", isPublicRoute);
     document.body.classList.toggle("public-route", isPublicRoute);
   }, [route]);
@@ -1607,6 +1610,10 @@ function App() {
         onSignup={() => navigate("/signup")}
       />
     );
+  }
+
+  if (route === "privacy" || route === "terms") {
+    return <LegalPage kind={route} onNavigate={navigate} />;
   }
 
   if (route === "login" || route === "signup") {

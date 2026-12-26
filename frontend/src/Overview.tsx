@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import brandLogoUrl from "./assets/pagetrail-icon.png";
 import BranchedMenu from "./components/BranchedMenu";
+import { PagetrailCountUp, PagetrailSpotlightCard } from "./components/PagetrailSurfacePrimitives";
 import { ThemeSelector } from "./ThemeContext";
 import { fetchJson, getErrorMessage } from "./apiQuery";
 import { queryTimes } from "./queryClient";
@@ -316,26 +317,34 @@ export default function Overview({
               </div>
             )}
             <section className="overview-metrics" aria-label="Project metrics">
-              <article>
-                <span><FolderKanban size={17} /> Active projects</span>
-                <strong>{metrics.active_projects}</strong>
-                <small>Currently in progress</small>
-              </article>
-              <article>
-                <span><Activity size={17} /> Open tasks</span>
-                <strong>{openTasks}</strong>
-                <small>Tasks not yet completed</small>
-              </article>
-              <article>
-                <span><CheckCircle2 size={17} /> Completed tasks</span>
-                <strong>{metrics.completed_tasks}</strong>
-                <small>Marked complete</small>
-              </article>
-              <article className={attentionItems ? "attention" : ""}>
-                <span><CircleAlert size={17} /> Needs attention</span>
-                <strong>{attentionItems}</strong>
-                <small>{metrics.overdue_tasks} overdue · {metrics.blocked_tasks} blocked</small>
-              </article>
+              <PagetrailSpotlightCard className="overview-metric-spotlight">
+                <article>
+                  <span><FolderKanban size={17} /> Active projects</span>
+                  <strong><PagetrailCountUp to={metrics.active_projects} /></strong>
+                  <small>Currently in progress</small>
+                </article>
+              </PagetrailSpotlightCard>
+              <PagetrailSpotlightCard className="overview-metric-spotlight">
+                <article>
+                  <span><Activity size={17} /> Open tasks</span>
+                  <strong><PagetrailCountUp to={openTasks} /></strong>
+                  <small>Tasks not yet completed</small>
+                </article>
+              </PagetrailSpotlightCard>
+              <PagetrailSpotlightCard className="overview-metric-spotlight">
+                <article>
+                  <span><CheckCircle2 size={17} /> Completed tasks</span>
+                  <strong><PagetrailCountUp to={metrics.completed_tasks} /></strong>
+                  <small>Marked complete</small>
+                </article>
+              </PagetrailSpotlightCard>
+              <PagetrailSpotlightCard className="overview-metric-spotlight">
+                <article className={attentionItems ? "attention" : ""}>
+                  <span><CircleAlert size={17} /> Needs attention</span>
+                  <strong><PagetrailCountUp to={attentionItems} /></strong>
+                  <small>{metrics.overdue_tasks} overdue · {metrics.blocked_tasks} blocked</small>
+                </article>
+              </PagetrailSpotlightCard>
             </section>
 
             <section className="overview-grid overview-primary-grid">
