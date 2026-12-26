@@ -1,0 +1,97 @@
+name: Pagetrail Trusted Publisher
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Pagetrail AgentRun ID
+        required: true
+        type: string
+      base_branch:
+        description: Base branch name
+        required: true
+        type: string
+      base_commit_sha:
+        description: Exact approved base commit SHA
+        required: true
+        type: string
+      target_branch:
+        description: Target branch to create
+        required: true
+        type: string
+      patch_sha256:
+        description: Approved SHA-256 digest of the unified diff
+        required: true
+        type: string
+      patch_b64:
+        description: Base64-encoded approved unified diff
+        required: true
+        type: string
+      pr_title:
+        description: Pull request title
+        required: true
+        type: string
+      pr_body:
+        description: Pull request description
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: pagetrail-publish-${{ inputs.run_id }}-${{ inputs.patch_sha256 }}
+  cancel-in-progress: false
+
+jobs:
+  publish-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout base commit without running repo scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.base_commit_sha }}
+
+      - name: Verify digest, apply patch, and push branch
+        shell: bash
+        env:
+          PATCH_B64: ${{ inputs.patch_b64 }}
+          EXPECTED_SHA: ${{ inputs.patch_sha256 }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+        run: |
+          set -euo pipefail
+          case "$TARGET_BRANCH" in
+            main|master|prod|production)
+              echo "Refusing to publish directly to protected branch $TARGET_BRANCH"
+              exit 1
+              ;;
+          esac
+          printf '%s' "$PATCH_B64" | base64 -d > /tmp/approved.patch
+          ACTUAL_SHA=$(sha256sum /tmp/approved.patch | awk '{print $1}')
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "Approved patch digest mismatch!"
+            exit 1
+          fi
+          git config user.name "pagetrail-bot"
+          git config user.email "pagetrail-bot@users.noreply.github.com"
+          git checkout -b "$TARGET_BRANCH"
+          git -c core.hooksPath=/dev/null apply --check /tmp/approved.patch
+          git -c core.hooksPath=/dev/null apply /tmp/approved.patch
+          git add -A
+          git commit -m "$PR_TITLE"
+          git push origin "$TARGET_BRANCH"
+
+      - name: Create Pull Request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          PR_BODY: ${{ inputs.pr_body }}
+        run: |
+          gh pr create --base "$BASE_BRANCH" --head "$TARGET_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
+

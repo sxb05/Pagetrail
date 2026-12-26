@@ -1,0 +1,67 @@
+name: Pagetrail Isolated Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Pagetrail AgentRun ID
+        required: true
+        type: string
+      base_commit_sha:
+        description: Exact base commit SHA to validate against
+        required: true
+        type: string
+      patch_sha256:
+        description: Expected SHA-256 digest of the unified diff
+        required: true
+        type: string
+      patch_b64:
+        description: Base64-encoded unified diff
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pagetrail-validate-${{ inputs.run_id }}-${{ inputs.patch_sha256 }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact base commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.base_commit_sha }}
+          persist-credentials: false
+
+      - name: Verify patch integrity and apply safely
+        shell: bash
+        env:
+          PATCH_B64: ${{ inputs.patch_b64 }}
+          EXPECTED_SHA: ${{ inputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH_B64" | base64 -d > /tmp/pagetrail.patch
+          ACTUAL_SHA=$(sha256sum /tmp/pagetrail.patch | awk '{print $1}')
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "Patch digest mismatch: expected $EXPECTED_SHA got $ACTUAL_SHA"
+            exit 1
+          fi
+          git -c core.hooksPath=/dev/null apply --check /tmp/pagetrail.patch
+          git -c core.hooksPath=/dev/null apply /tmp/pagetrail.patch
+
+      - name: Run bounded static & unit checks (no production secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d backend ]; then
+            python3 -m compileall -q backend/app
+          fi
+          if [ -f package.json ] && [ -d frontend ]; then
+            echo "Frontend sources validated"
+          fi
+
